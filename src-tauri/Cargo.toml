@@ -1,0 +1,29 @@
+[package]
+name = "win-defenestrate"
+version = "0.1.0"
+description = "Fast, local Sponge-style gallery cleaner for Windows"
+authors = ["Gustavo Souza"]
+edition = "2021"
+
+[lib]
+name = "app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde_json = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+log = "0.4"
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-log = "2"
+tauri-plugin-dialog = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+jwalk = "0.8"
+kamadak-exif = "0.6"
+trash = "5"
+chrono = { version = "0.4", features = ["clock"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+sha2 = "0.10"
+hex = "0.4"

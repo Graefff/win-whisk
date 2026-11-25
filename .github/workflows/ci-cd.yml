@@ -1,0 +1,108 @@
+name: CI/CD & Security
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  security-build-release:
+    name: Security, Test, Build & Package (Windows x64)
+    runs-on: windows-latest
+    shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Security audit (npm)
+        run: npm audit --audit-level=high
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Security audit (Cargo)
+        working-directory: src-tauri
+        run: cargo audit
+
+      - name: Frontend lint & typecheck
+        run: |
+          npm run lint
+          npx tsc --noEmit
+
+      - name: Rust clippy & tests
+        run: |
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Windows executables (EXE, MSI, NSIS)
+        run: npx tauri build
+
+      - name: Package portable version & SHA-256 checksums
+        run: |
+          $releaseDir = "src-tauri/target/release"
+          $outDir = "release-artifacts"
+          $portableDir = "$outDir/win-defenestrate-portable-x64"
+
+          New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
+
+          # Copy standalone exe and create portable bundle
+          Copy-Item "$releaseDir/win-defenestrate.exe" "$outDir/win-defenestrate.exe" -Force
+          Copy-Item "$releaseDir/win-defenestrate.exe" "$portableDir/win-defenestrate.exe" -Force
+          New-Item -ItemType File -Path "$portableDir/.portable" -Force | Out-Null
+          Set-Content -Path "$portableDir/README.txt" -Value "win-defenestrate Portable (x64)`r`nDouble-click win-defenestrate.exe to run.`r`nBecause .portable is present in this folder, your database and thumbnail cache are stored locally in .\data\ instead of AppData."
+
+          Compress-Archive -Path "$portableDir/*" -DestinationPath "$outDir/win-defenestrate-x64-portable.zip" -Force
+          Remove-Item $portableDir -Recurse -Force
+
+          # Copy MSI and NSIS installers
+          Get-ChildItem "$releaseDir/bundle/msi/*.msi" | Copy-Item -Destination $outDir -Force
+          Get-ChildItem "$releaseDir/bundle/nsis/*-setup.exe" | Copy-Item -Destination $outDir -Force
+
+          # Generate SHA-256 checksums
+          Get-ChildItem $outDir -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content "$outDir/SHA256SUMS.txt"
+
+          Get-ChildItem $outDir
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-defenestrate-windows-x64
+          path: release-artifacts/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-artifacts/*
+          generate_release_notes: true

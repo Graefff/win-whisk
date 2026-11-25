@@ -1,0 +1,85 @@
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use std::path::Path;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashResult {
+    pub trashed_count: usize,
+    pub freed_bytes: i64,
+    pub failed_paths: Vec<String>,
+}
+
+pub fn commit_staged_trash(conn: &mut Connection) -> Result<TrashResult, String> {
+    let staged: Vec<(i64, String, i64)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, path, size_bytes FROM media_items WHERE status = 'staged_trash'")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+
+    if staged.is_empty() {
+        return Ok(TrashResult {
+            trashed_count: 0,
+            freed_bytes: 0,
+            failed_paths: Vec::new(),
+        });
+    }
+
+    let mut trashed_ids = Vec::new();
+    let mut freed_bytes = 0i64;
+    let mut failed_paths = Vec::new();
+
+    // Try batching all existing files to the Windows Recycle Bin first
+    let existing_paths: Vec<&Path> = staged
+        .iter()
+        .map(|(_, p, _)| Path::new(p.as_str()))
+        .filter(|p| p.exists())
+        .collect();
+
+    let batch_ok = if !existing_paths.is_empty() {
+        trash::delete_all(&existing_paths).is_ok()
+    } else {
+        true
+    };
+
+    if batch_ok {
+        for (id, _, size) in &staged {
+            trashed_ids.push(*id);
+            freed_bytes += *size;
+        }
+    } else {
+        // Fallback per-file so one locked file doesn't block the rest
+        for (id, path, size) in &staged {
+            let p = Path::new(path.as_str());
+            if !p.exists() || trash::delete(p).is_ok() {
+                trashed_ids.push(*id);
+                freed_bytes += *size;
+            } else {
+                failed_paths.push(path.clone());
+            }
+        }
+    }
+
+    if !trashed_ids.is_empty() {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE media_items SET status = 'trashed' WHERE id = ?1")
+                .map_err(|e| e.to_string())?;
+            for id in &trashed_ids {
+                stmt.execute(params![id]).map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+
+    Ok(TrashResult {
+        trashed_count: trashed_ids.len(),
+        freed_bytes,
+        failed_paths,
+    })
+}
