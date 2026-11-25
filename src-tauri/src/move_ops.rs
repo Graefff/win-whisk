@@ -1,3 +1,5 @@
+use crate::error::{AppError, AppResult};
+use crate::path_guard::{path_is_within_folder, validate_user_directory};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::fs::{self, FileTimes};
@@ -14,24 +16,37 @@ pub struct MoveResult {
 }
 
 fn move_preserving_metadata(src: &Path, dst: &Path) -> Result<(), String> {
+    if dst.exists() {
+        return Err("Destination already exists".into());
+    }
+
     if fs::rename(src, dst).is_ok() {
         return Ok(());
     }
 
-    // Cross-volume fallback: copy, verify size, preserve timestamps, then remove source
+    // Cross-volume fallback: copy to staging temp file, verify size, preserve metadata, atomic rename, then remove source
     let src_meta = fs::metadata(src).map_err(|e| e.to_string())?;
     let expected_len = src_meta.len();
     let modified = src_meta.modified().ok();
     let accessed = src_meta.accessed().ok();
 
-    let copied_len = fs::copy(src, dst).map_err(|e| e.to_string())?;
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        dst.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("media"),
+        std::process::id()
+    );
+    let tmp_dst = dst.with_file_name(tmp_name);
+
+    let copied_len = fs::copy(src, &tmp_dst).map_err(|e| e.to_string())?;
     if copied_len != expected_len {
-        let _ = fs::remove_file(dst);
+        let _ = fs::remove_file(&tmp_dst);
         return Err("Copied byte count mismatch".to_string());
     }
 
     if modified.is_some() || accessed.is_some() {
-        if let Ok(dst_file) = fs::OpenOptions::new().write(true).open(dst) {
+        if let Ok(dst_file) = fs::OpenOptions::new().write(true).open(&tmp_dst) {
             let mut times = FileTimes::new();
             if let Some(m) = modified {
                 times = times.set_modified(m);
@@ -43,7 +58,17 @@ fn move_preserving_metadata(src: &Path, dst: &Path) -> Result<(), String> {
         }
     }
 
-    let _ = fs::set_permissions(dst, src_meta.permissions());
+    let _ = fs::set_permissions(&tmp_dst, src_meta.permissions());
+
+    if dst.exists() {
+        let _ = fs::remove_file(&tmp_dst);
+        return Err("Destination appeared during copy".into());
+    }
+
+    fs::rename(&tmp_dst, dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp_dst);
+        e.to_string()
+    })?;
 
     fs::remove_file(src).map_err(|e| {
         let _ = fs::remove_file(dst);
@@ -57,27 +82,25 @@ pub fn move_month_media(
     conn_arc: &Arc<Mutex<Connection>>,
     month_key: &str,
     target_dir: &str,
-) -> Result<MoveResult, String> {
-    let target_root = Path::new(target_dir);
-    if !target_root.exists() || !target_root.is_dir() {
-        return Err(format!("Destination folder does not exist: {target_dir}"));
+) -> AppResult<MoveResult> {
+    if month_key.trim().is_empty() {
+        return Err(AppError::InvalidInput("Month key cannot be empty".into()));
     }
+    let target_root = validate_user_directory(target_dir)?;
 
     let items: Vec<(i64, String, String, i64)> = {
-        let conn = conn_arc.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, path, file_name, size_bytes
-                 FROM media_items
-                 WHERE month_key = ?1 AND status IN ('unreviewed', 'kept')",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![month_key], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })
-            .map_err(|e| e.to_string())?;
-        rows.filter_map(|r| r.ok()).collect()
+        let conn = conn_arc
+            .lock()
+            .map_err(|_| AppError::OperationFailed("Database lock unavailable".into()))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, path, file_name, size_bytes
+             FROM media_items
+             WHERE month_key = ?1 AND status IN ('unreviewed', 'kept')",
+        )?;
+        let rows = stmt.query_map(params![month_key], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
 
     if items.is_empty() {
@@ -119,33 +142,35 @@ pub fn move_month_media(
     }
 
     if !moved.is_empty() {
-        let mut conn = conn_arc.lock().map_err(|e| e.to_string())?;
-        let watched_folder_id: Option<i64> = conn
-            .query_row(
-                "SELECT id FROM folders WHERE ?1 = path OR ?1 LIKE path || '\\%' LIMIT 1",
-                params![target_dir],
-                |row| row.get(0),
-            )
-            .ok();
+        let mut conn = conn_arc
+            .lock()
+            .map_err(|_| AppError::OperationFailed("Database lock unavailable".into()))?;
 
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let watched_folders: Vec<(i64, String)> = {
+            let mut stmt = conn.prepare("SELECT id, path FROM folders")?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        let watched_folder_id = watched_folders
+            .into_iter()
+            .find(|(_, fpath)| path_is_within_folder(&target_root, Path::new(fpath)))
+            .map(|(fid, _)| fid);
+
+        let tx = conn.transaction()?;
         if let Some(new_fid) = watched_folder_id {
-            let mut stmt = tx
-                .prepare("UPDATE media_items SET path = ?1, folder_id = ?2 WHERE id = ?3")
-                .map_err(|e| e.to_string())?;
+            let mut stmt =
+                tx.prepare("UPDATE media_items SET path = ?1, folder_id = ?2 WHERE id = ?3")?;
             for (id, new_path, _) in &moved {
-                stmt.execute(params![new_path, new_fid, id])
-                    .map_err(|e| e.to_string())?;
+                stmt.execute(params![new_path, new_fid, id])?;
             }
         } else {
-            let mut stmt = tx
-                .prepare("DELETE FROM media_items WHERE id = ?1")
-                .map_err(|e| e.to_string())?;
+            let mut stmt = tx.prepare("DELETE FROM media_items WHERE id = ?1")?;
             for (id, _, _) in &moved {
-                stmt.execute(params![id]).map_err(|e| e.to_string())?;
+                stmt.execute(params![id])?;
             }
         }
-        tx.commit().map_err(|e| e.to_string())?;
+        tx.commit()?;
     }
 
     Ok(MoveResult {
@@ -154,4 +179,52 @@ pub fn move_month_media(
         skipped_paths,
         failed_paths,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_move_month_skips_collisions_and_preserves_names() {
+        let base = std::env::temp_dir().join(format!("wd_move_test_{}", std::process::id()));
+        let src_dir = base.join("src");
+        let dst_dir = base.join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+
+        let src_a = src_dir.join("photo_a.jpg");
+        let src_b = src_dir.join("photo_b.jpg");
+        let dst_b = dst_dir.join("photo_b.jpg");
+        fs::write(&src_a, b"12345").unwrap();
+        fs::write(&src_b, b"67890").unwrap();
+        fs::write(&dst_b, b"existing").unwrap();
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE folders (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE, name TEXT, last_scanned_at INTEGER);
+            CREATE TABLE media_items (id INTEGER PRIMARY KEY AUTOINCREMENT, folder_id INTEGER, path TEXT UNIQUE, file_name TEXT, ext TEXT, media_type TEXT, size_bytes INTEGER, captured_at INTEGER, month_key TEXT, status TEXT);
+            ",
+        ).unwrap();
+        conn.execute("INSERT INTO folders (path, name, last_scanned_at) VALUES (?1, 'src', 1)", params![src_dir.to_string_lossy().to_string()]).unwrap();
+        let fid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO media_items (folder_id, path, file_name, ext, media_type, size_bytes, captured_at, month_key, status)
+             VALUES (?1, ?2, 'photo_a.jpg', 'jpg', 'image', 5, 1700000000, '2026-11', 'kept'),
+                    (?1, ?3, 'photo_b.jpg', 'jpg', 'image', 5, 1700000000, '2026-11', 'unreviewed')",
+            params![fid, src_a.to_string_lossy().to_string(), src_b.to_string_lossy().to_string()],
+        ).unwrap();
+
+        let arc = Arc::new(Mutex::new(conn));
+        let res = move_month_media(&arc, "2026-11", &dst_dir.to_string_lossy()).unwrap();
+
+        assert_eq!(res.moved_count, 1);
+        assert_eq!(res.skipped_paths.len(), 1);
+        assert!(dst_dir.join("photo_a.jpg").exists());
+        assert!(!src_a.exists());
+        assert!(src_b.exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

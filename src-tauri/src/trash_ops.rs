@@ -1,3 +1,4 @@
+use crate::error::{AppError, AppResult};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::path::Path;
@@ -13,16 +14,16 @@ pub struct TrashResult {
 
 /// Moves all staged_trash items to the Windows Recycle Bin without holding
 /// the SQLite mutex during filesystem I/O.
-pub fn commit_staged_trash(conn_arc: &Arc<Mutex<Connection>>) -> Result<TrashResult, String> {
+pub fn commit_staged_trash(conn_arc: &Arc<Mutex<Connection>>) -> AppResult<TrashResult> {
     let staged: Vec<(i64, String, i64)> = {
-        let conn = conn_arc.lock().map_err(|e| e.to_string())?;
+        let conn = conn_arc
+            .lock()
+            .map_err(|_| AppError::OperationFailed("Database lock unavailable".into()))?;
         let mut stmt = conn
-            .prepare("SELECT id, path, size_bytes FROM media_items WHERE status = 'staged_trash'")
-            .map_err(|e| e.to_string())?;
+            .prepare("SELECT id, path, size_bytes FROM media_items WHERE status = 'staged_trash'")?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .map_err(|e| e.to_string())?;
-        rows.filter_map(|r| r.ok()).collect()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
 
     if staged.is_empty() {
@@ -67,17 +68,17 @@ pub fn commit_staged_trash(conn_arc: &Arc<Mutex<Connection>>) -> Result<TrashRes
     }
 
     if !trashed_ids.is_empty() {
-        let mut conn = conn_arc.lock().map_err(|e| e.to_string())?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut conn = conn_arc
+            .lock()
+            .map_err(|_| AppError::OperationFailed("Database lock unavailable".into()))?;
+        let tx = conn.transaction()?;
         {
-            let mut stmt = tx
-                .prepare("UPDATE media_items SET status = 'trashed' WHERE id = ?1")
-                .map_err(|e| e.to_string())?;
+            let mut stmt = tx.prepare("UPDATE media_items SET status = 'trashed' WHERE id = ?1")?;
             for id in &trashed_ids {
-                stmt.execute(params![id]).map_err(|e| e.to_string())?;
+                stmt.execute(params![id])?;
             }
         }
-        tx.commit().map_err(|e| e.to_string())?;
+        tx.commit()?;
     }
 
     Ok(TrashResult {

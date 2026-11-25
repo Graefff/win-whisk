@@ -4,6 +4,7 @@ import { ReviewQueue } from './components/ReviewQueue';
 import { SwipeDeck } from './components/SwipeDeck';
 import {
   commitStagedTrash,
+  formatApiError,
   formatBytes,
   getFolders,
   getMonthBuckets,
@@ -62,12 +63,17 @@ export function App() {
       setMonths(m);
       setStaged(s);
 
-      // Automatically pick up any new/removed media in watched folders
-      if (f.length > 0) {
-        await Promise.allSettled(f.map((folder) => scanFolder(folder.path)));
-        if (active) {
-          await refreshData();
+      // Sequential background re-scan to avoid saturating NAS/SMB shares on startup
+      for (const folder of f) {
+        if (!active) break;
+        try {
+          await scanFolder(folder.path);
+        } catch {
+          // Ignore unavailable/offline shares on background startup scan
         }
+      }
+      if (active && f.length > 0) {
+        await refreshData();
       }
     };
     void init();
@@ -92,7 +98,7 @@ export function App() {
         `Scanned ${res.total} items (${res.added} new, ${res.removed} removed).`,
       );
     } catch (err) {
-      showBanner(`Scan failed: ${String(err)}`);
+      showBanner(`Scan failed: ${formatApiError(err)}`);
     } finally {
       setScanning(false);
     }
@@ -107,15 +113,19 @@ export function App() {
         `Re-scanned: ${res.total} items (${res.added} new, ${res.removed} removed).`,
       );
     } catch (err) {
-      showBanner(`Re-scan failed: ${String(err)}`);
+      showBanner(`Re-scan failed: ${formatApiError(err)}`);
     } finally {
       setScanning(false);
     }
   };
 
   const handleRemoveFolder = async (folderId: number) => {
-    await removeFolder(folderId);
-    await refreshData();
+    try {
+      await removeFolder(folderId);
+      await refreshData();
+    } catch (err) {
+      showBanner(`Remove failed: ${formatApiError(err)}`);
+    }
   };
 
   const handleMoveMonth = async (monthKey: string, label: string) => {
@@ -126,7 +136,9 @@ export function App() {
       const res = await moveMonthMedia(monthKey, targetDir);
       await refreshData();
       const extra = [
-        res.skippedPaths.length > 0 ? `${res.skippedPaths.length} skipped (already exists)` : '',
+        res.skippedPaths.length > 0
+          ? `${res.skippedPaths.length} skipped (already exists)`
+          : '',
         res.failedPaths.length > 0 ? `${res.failedPaths.length} failed` : '',
       ]
         .filter(Boolean)
@@ -135,37 +147,64 @@ export function App() {
         `Moved ${res.movedCount} items (${formatBytes(res.movedBytes)}) from ${label}${extra ? ` · ${extra}` : ''}.`,
       );
     } catch (err) {
-      showBanner(`Move failed: ${String(err)}`);
+      showBanner(`Move failed: ${formatApiError(err)}`);
     } finally {
       setMovingMonth(null);
     }
   };
 
   const handleStartQueue = async (mode: QueueMode) => {
-    const items = await getQueue(mode, false);
-    if (items.length === 0) {
-      showBanner(`No unreviewed items left in ${mode.label}.`);
-      return;
+    try {
+      const items = await getQueue(mode, false);
+      if (items.length === 0) {
+        showBanner(`No unreviewed items left in ${mode.label}.`);
+        return;
+      }
+      setView({ kind: 'swipe', mode, items });
+    } catch (err) {
+      showBanner(`Failed to load queue: ${formatApiError(err)}`);
     }
-    setView({ kind: 'swipe', mode, items });
   };
 
   const handleDecision = async (
     item: MediaItem,
     status: 'kept' | 'staged_trash',
   ) => {
-    await setItemStatus(item.id, status);
-    await refreshData();
+    // Optimistically update staged list during swiping instead of full DB refresh per swipe
+    setStaged((prev) => {
+      const without = prev.filter((s) => s.id !== item.id);
+      return status === 'staged_trash' ? [{ ...item, status }, ...without] : without;
+    });
+    try {
+      await setItemStatus(item.id, status);
+    } catch (err) {
+      showBanner(`Failed to save decision: ${formatApiError(err)}`);
+      await refreshData();
+    }
   };
 
   const handleUndo = async (item: MediaItem, previousStatus: MediaStatus) => {
-    await setItemStatus(item.id, previousStatus);
-    await refreshData();
+    setStaged((prev) => {
+      const without = prev.filter((s) => s.id !== item.id);
+      return previousStatus === 'staged_trash'
+        ? [{ ...item, status: previousStatus }, ...without]
+        : without;
+    });
+    try {
+      await setItemStatus(item.id, previousStatus);
+    } catch (err) {
+      showBanner(`Undo failed: ${formatApiError(err)}`);
+      await refreshData();
+    }
   };
 
   const handleRestoreFromQueue = async (item: MediaItem) => {
-    await setItemStatus(item.id, 'kept');
-    await refreshData();
+    try {
+      await setItemStatus(item.id, 'kept');
+      await refreshData();
+    } catch (err) {
+      showBanner(`Restore failed: ${formatApiError(err)}`);
+    }
   };
 
   const handleCommitTrash = async () => {
@@ -183,10 +222,20 @@ export function App() {
       }
       setView({ kind: 'dashboard' });
     } catch (err) {
-      showBanner(`Recycle Bin error: ${String(err)}`);
+      showBanner(`Recycle Bin error: ${formatApiError(err)}`);
     } finally {
       setCommitting(false);
     }
+  };
+
+  const openDashboard = () => {
+    setView({ kind: 'dashboard' });
+    void refreshData();
+  };
+
+  const openReview = () => {
+    setView({ kind: 'review' });
+    void refreshData();
   };
 
   const stagedBytes = staged.reduce((sum, i) => sum + i.sizeBytes, 0);
@@ -212,7 +261,7 @@ export function App() {
           onRemoveFolder={(id) => void handleRemoveFolder(id)}
           onMoveMonth={(k, l) => void handleMoveMonth(k, l)}
           onStartQueue={(m) => void handleStartQueue(m)}
-          onOpenReview={() => setView({ kind: 'review' })}
+          onOpenReview={openReview}
         />
       )}
 
@@ -223,8 +272,8 @@ export function App() {
           stagedCount={staged.length}
           onDecision={handleDecision}
           onUndo={handleUndo}
-          onBack={() => setView({ kind: 'dashboard' })}
-          onOpenReview={() => setView({ kind: 'review' })}
+          onBack={openDashboard}
+          onOpenReview={openReview}
         />
       )}
 
@@ -234,7 +283,7 @@ export function App() {
           committing={committing}
           onRestore={handleRestoreFromQueue}
           onCommitTrash={handleCommitTrash}
-          onBack={() => setView({ kind: 'dashboard' })}
+          onBack={openDashboard}
         />
       )}
     </div>

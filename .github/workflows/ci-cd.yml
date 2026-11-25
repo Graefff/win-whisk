@@ -25,6 +25,10 @@ concurrency:
 permissions:
   contents: write
 
+env:
+  SCCACHE_GHA_ENABLED: "true"
+  RUSTC_WRAPPER: "sccache"
+
 jobs:
   security-build-release:
     name: Security, Test, Build & Release (Windows x64)
@@ -40,6 +44,19 @@ jobs:
         with:
           fetch-depth: 2
 
+      - name: Exclude workspace & Cargo from Windows Defender
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\Mozilla\sccache" -ErrorAction SilentlyContinue
+          } catch {
+            Write-Host "Defender exclusion skipped"
+          }
+
+      - name: Secret scan (Gitleaks)
+        run: |
+          choco install gitleaks -y --no-progress | Out-Null
+          gitleaks detect --source . --no-banner --redact --log-opts="-n 5"
+
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:
@@ -53,6 +70,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
 
       - name: Cache Rust dependencies
         uses: swatinem/rust-cache@v2
@@ -150,16 +170,17 @@ jobs:
 
       - name: Upload workflow artifacts
         if: steps.bump.outputs.tag != ''
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: win-defenestrate-windows-x64
           path: release-artifacts/*
+          retention-days: 14
           if-no-files-found: error
 
       - name: Publish GitHub Release
         if: steps.bump.outputs.tag != ''
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.bump.outputs.tag }}
-          files: release-artifacts/*
-          generate_release_notes: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ steps.bump.outputs.tag }}"
+          gh release create "$tag" release-artifacts/* --title "$tag" --generate-notes

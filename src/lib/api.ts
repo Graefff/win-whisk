@@ -99,3 +99,13 @@ export function formatDate(ts: number): string {
     minute: '2-digit',
   });
 }
+
+export function formatApiError(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim().length > 0) {
+      return msg;
+    }
+  }
+  return String(err);
+}

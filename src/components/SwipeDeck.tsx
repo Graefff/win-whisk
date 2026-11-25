@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSwipeShortcuts } from '../hooks/useSwipeShortcuts';
 import { formatBytes, formatDate, getMediaUrl } from '../lib/api';
 import type { MediaItem, MediaStatus, QueueMode } from '../types/media';
 
@@ -110,33 +111,26 @@ export function SwipeDeck({
     setBusy(false);
   }, [busy, history, onUndo, releaseVideo, x]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onBack();
-      } else if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'a') {
-        e.preventDefault();
-        void commitSwipe('left');
-      } else if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'd') {
-        e.preventDefault();
-        void commitSwipe('right');
-      } else if ((e.ctrlKey && e.key.toLowerCase() === 'z') || e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        void handleUndo();
-      } else if (e.key.toLowerCase() === 'i') {
-        setShowInfo((v) => !v);
-      } else if (e.key === ' ' && currentItem?.mediaType === 'video') {
-        e.preventDefault();
-        const el = videoRef.current;
-        if (el) {
-          if (el.paused) void el.play();
-          else el.pause();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commitSwipe, currentItem, handleUndo, onBack]);
+  const handleTogglePlayPause = useCallback(() => {
+    const el = videoRef.current;
+    if (el) {
+      if (el.paused) void el.play();
+      else el.pause();
+    }
+  }, []);
+
+  useSwipeShortcuts({
+    isVideo: currentItem?.mediaType === 'video',
+    onSwipeLeft: () => void commitSwipe('left'),
+    onSwipeRight: () => void commitSwipe('right'),
+    onUndo: () => void handleUndo(),
+    onToggleInfo: () => setShowInfo((v) => !v),
+    onTogglePlayPause: handleTogglePlayPause,
+    onBack: () => {
+      releaseVideo();
+      onBack();
+    },
+  });
 
   return (
     <div className="flex h-screen flex-col bg-zinc-950 text-zinc-100">

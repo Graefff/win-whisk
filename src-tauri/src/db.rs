@@ -1,3 +1,4 @@
+use crate::error::{AppError, AppResult};
 use jiff::{civil, tz::TimeZone, Timestamp};
 use rusqlite::{params, Connection, Result};
 use serde::Serialize;
@@ -184,7 +185,7 @@ pub fn get_queue(
     month_key: Option<&str>,
     folder_id: Option<i64>,
     include_reviewed: bool,
-) -> Result<Vec<MediaItem>> {
+) -> AppResult<Vec<MediaItem>> {
     let status_filter = if include_reviewed {
         "status IN ('unreviewed', 'kept', 'staged_trash')"
     } else {
@@ -202,7 +203,7 @@ pub fn get_queue(
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(params![key], map_media_item)?;
-            rows.collect()
+            Ok(rows.collect::<Result<Vec<_>>>()?)
         }
         "folder" => {
             let fid = folder_id.unwrap_or_default();
@@ -214,7 +215,7 @@ pub fn get_queue(
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(params![fid], map_media_item)?;
-            rows.collect()
+            Ok(rows.collect::<Result<Vec<_>>>()?)
         }
         "largest" => {
             let sql = format!(
@@ -226,9 +227,11 @@ pub fn get_queue(
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], map_media_item)?;
-            rows.collect()
+            Ok(rows.collect::<Result<Vec<_>>>()?)
         }
-        _ => Ok(Vec::new()),
+        _ => Err(AppError::InvalidInput(format!(
+            "Unsupported queue mode: {mode}"
+        ))),
     }
 }
 
@@ -243,11 +246,22 @@ pub fn get_staged_trash(conn: &Connection) -> Result<Vec<MediaItem>> {
     rows.collect()
 }
 
-pub fn set_item_status(conn: &Connection, item_id: i64, status: &str) -> Result<()> {
-    conn.execute(
+pub fn set_item_status(conn: &Connection, item_id: i64, status: &str) -> AppResult<()> {
+    if !matches!(
+        status,
+        "unreviewed" | "kept" | "staged_trash" | "trashed"
+    ) {
+        return Err(AppError::InvalidInput(format!(
+            "Invalid media status: {status}"
+        )));
+    }
+    let updated = conn.execute(
         "UPDATE media_items SET status = ?1 WHERE id = ?2",
         params![status, item_id],
     )?;
+    if updated == 0 {
+        return Err(AppError::NotFound("Media item not found".into()));
+    }
     Ok(())
 }
 

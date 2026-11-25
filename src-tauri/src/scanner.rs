@@ -1,4 +1,6 @@
 use crate::db::timestamp_to_month_key;
+use crate::error::AppResult;
+use crate::path_guard::{is_supported_media_ext, validate_user_directory};
 use exif::{In, Reader, Tag};
 use jiff::{civil::DateTime as CivilDateTime, tz::TimeZone, Timestamp};
 use jwalk::WalkDir;
@@ -21,10 +23,12 @@ pub struct ScanResult {
 }
 
 fn classify_extension(ext: &str) -> Option<&'static str> {
+    if !is_supported_media_ext(ext) {
+        return None;
+    }
     match ext {
-        "jpg" | "jpeg" | "png" | "webp" | "gif" | "heic" | "heif" => Some("image"),
         "mp4" | "mov" => Some("video"),
-        _ => None,
+        _ => Some("image"),
     }
 }
 
@@ -80,11 +84,8 @@ fn is_network_path(path: &Path) -> bool {
 }
 
 /// Walks the filesystem without holding any database lock.
-pub fn collect_folder_entries(folder_path: &str) -> Result<CollectedScan, String> {
-    let path_obj = Path::new(folder_path);
-    if !path_obj.exists() || !path_obj.is_dir() {
-        return Err(format!("Folder does not exist: {folder_path}"));
-    }
+pub fn collect_folder_entries(folder_path: &str) -> AppResult<CollectedScan> {
+    let path_obj = validate_user_directory(folder_path)?;
 
     let now = Timestamp::now().as_second();
     let folder_name = path_obj
@@ -93,17 +94,17 @@ pub fn collect_folder_entries(folder_path: &str) -> Result<CollectedScan, String
         .unwrap_or(folder_path)
         .to_string();
 
-    let skip_exif = is_network_path(path_obj);
+    let skip_exif = is_network_path(&path_obj);
     let mut entries = Vec::new();
     let mut seen_paths = HashSet::new();
 
     // Limit jwalk parallelism on network shares to avoid saturating SMB connections
     let walk = if skip_exif {
-        WalkDir::new(path_obj)
+        WalkDir::new(&path_obj)
             .skip_hidden(true)
             .parallelism(jwalk::Parallelism::RayonNewPool(2))
     } else {
-        WalkDir::new(path_obj).skip_hidden(true)
+        WalkDir::new(&path_obj).skip_hidden(true)
     };
 
     for entry in walk {
@@ -169,22 +170,19 @@ pub fn save_collected_scan(
     conn: &mut Connection,
     folder_path: &str,
     collected: CollectedScan,
-) -> Result<ScanResult, String> {
+) -> AppResult<ScanResult> {
     let now = Timestamp::now().as_second();
     conn.execute(
         "INSERT INTO folders (path, name, last_scanned_at) VALUES (?1, ?2, ?3)
          ON CONFLICT(path) DO UPDATE SET name = excluded.name, last_scanned_at = excluded.last_scanned_at",
         params![folder_path, collected.folder_name, now],
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
 
-    let folder_id: i64 = conn
-        .query_row(
-            "SELECT id FROM folders WHERE path = ?1",
-            params![folder_path],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
+    let folder_id: i64 = conn.query_row(
+        "SELECT id FROM folders WHERE path = ?1",
+        params![folder_path],
+        |row| row.get(0),
+    )?;
 
     let CollectedScan {
         entries,
@@ -193,34 +191,30 @@ pub fn save_collected_scan(
     } = collected;
 
     let existing_paths: Vec<(i64, String)> = {
-        let mut stmt = conn
-            .prepare("SELECT id, path FROM media_items WHERE folder_id = ?1 AND status != 'trashed'")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![folder_id], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|e| e.to_string())?;
-        rows.filter_map(|r| r.ok()).collect()
+        let mut stmt = conn.prepare(
+            "SELECT id, path FROM media_items WHERE folder_id = ?1 AND status != 'trashed'",
+        )?;
+        let rows = stmt.query_map(params![folder_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
 
     let existing_set: HashSet<String> = existing_paths.iter().map(|(_, p)| p.clone()).collect();
 
-    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let tx = conn.transaction()?;
     let mut added = 0usize;
     let mut updated = 0usize;
     let mut removed = 0usize;
 
     {
-        let mut upsert_stmt = tx
-            .prepare(
-                "INSERT INTO media_items (folder_id, path, file_name, ext, media_type, size_bytes, captured_at, month_key, status)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'unreviewed')
-                 ON CONFLICT(path) DO UPDATE SET
-                    folder_id = excluded.folder_id,
-                    size_bytes = excluded.size_bytes,
-                    captured_at = excluded.captured_at,
-                    month_key = excluded.month_key",
-            )
-            .map_err(|e| e.to_string())?;
+        let mut upsert_stmt = tx.prepare(
+            "INSERT INTO media_items (folder_id, path, file_name, ext, media_type, size_bytes, captured_at, month_key, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'unreviewed')
+             ON CONFLICT(path) DO UPDATE SET
+                folder_id = excluded.folder_id,
+                size_bytes = excluded.size_bytes,
+                captured_at = excluded.captured_at,
+                month_key = excluded.month_key",
+        )?;
 
         for item in &entries {
             if existing_set.contains(&item.path) {
@@ -228,34 +222,30 @@ pub fn save_collected_scan(
             } else {
                 added += 1;
             }
-            upsert_stmt
-                .execute(params![
-                    folder_id,
-                    item.path,
-                    item.file_name,
-                    item.ext,
-                    item.media_type,
-                    item.size_bytes,
-                    item.captured_at,
-                    item.month_key
-                ])
-                .map_err(|e| e.to_string())?;
+            upsert_stmt.execute(params![
+                folder_id,
+                item.path,
+                item.file_name,
+                item.ext,
+                item.media_type,
+                item.size_bytes,
+                item.captured_at,
+                item.month_key
+            ])?;
         }
     }
 
     {
-        let mut del_stmt = tx
-            .prepare("DELETE FROM media_items WHERE id = ?1")
-            .map_err(|e| e.to_string())?;
+        let mut del_stmt = tx.prepare("DELETE FROM media_items WHERE id = ?1")?;
         for (id, path) in existing_paths {
             if !seen_paths.contains(&path) {
-                del_stmt.execute(params![id]).map_err(|e| e.to_string())?;
+                del_stmt.execute(params![id])?;
                 removed += 1;
             }
         }
     }
 
-    tx.commit().map_err(|e| e.to_string())?;
+    tx.commit()?;
 
     Ok(ScanResult {
         folder_id,
@@ -264,4 +254,50 @@ pub fn save_collected_scan(
         removed,
         total: entries.len(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_rescan_preserves_reviewed_status_and_adds_new_files() {
+        let dir = std::env::temp_dir().join(format!("wd_scan_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f1 = dir.join("one.jpg");
+        std::fs::write(&f1, b"img1").unwrap();
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE folders (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE, name TEXT, last_scanned_at INTEGER);
+            CREATE TABLE media_items (id INTEGER PRIMARY KEY AUTOINCREMENT, folder_id INTEGER, path TEXT UNIQUE, file_name TEXT, ext TEXT, media_type TEXT, size_bytes INTEGER, captured_at INTEGER, month_key TEXT, status TEXT DEFAULT 'unreviewed');
+            ",
+        ).unwrap();
+
+        let dir_str = dir.to_string_lossy().to_string();
+        let c1 = collect_folder_entries(&dir_str).unwrap();
+        let r1 = save_collected_scan(&mut conn, &dir_str, c1).unwrap();
+        assert_eq!(r1.added, 1);
+
+        conn.execute("UPDATE media_items SET status = 'kept'", []).unwrap();
+
+        let f2 = dir.join("two.mp4");
+        std::fs::write(&f2, b"vid2").unwrap();
+        let c2 = collect_folder_entries(&dir_str).unwrap();
+        let r2 = save_collected_scan(&mut conn, &dir_str, c2).unwrap();
+        assert_eq!(r2.added, 1);
+        assert_eq!(r2.updated, 1);
+
+        let kept_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_items WHERE status = 'kept'", [], |r| r.get(0))
+            .unwrap();
+        let unrev_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_items WHERE status = 'unreviewed'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept_count, 1);
+        assert_eq!(unrev_count, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

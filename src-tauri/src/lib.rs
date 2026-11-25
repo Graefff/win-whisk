@@ -1,10 +1,13 @@
 mod db;
+mod error;
 mod media;
 mod move_ops;
+mod path_guard;
 mod scanner;
 mod trash_ops;
 
 use db::{AppState, FolderSummary, MediaItem, MonthBucket};
+use error::{AppError, AppResult};
 use move_ops::MoveResult;
 use scanner::ScanResult;
 use std::fs;
@@ -12,38 +15,44 @@ use std::sync::{Arc, Mutex};
 use tauri::{Manager, State};
 use trash_ops::TrashResult;
 
-#[tauri::command]
-fn get_folders(state: State<'_, AppState>) -> Result<Vec<FolderSummary>, String> {
-    let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    db::get_folders(&conn).map_err(|e| e.to_string())
+fn lock_conn<'a>(
+    conn: &'a Arc<Mutex<rusqlite::Connection>>,
+) -> AppResult<std::sync::MutexGuard<'a, rusqlite::Connection>> {
+    conn.lock()
+        .map_err(|_| AppError::OperationFailed("Database lock unavailable".into()))
 }
 
 #[tauri::command]
-fn get_month_buckets(state: State<'_, AppState>) -> Result<Vec<MonthBucket>, String> {
-    let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    db::get_month_buckets(&conn).map_err(|e| e.to_string())
+fn get_folders(state: State<'_, AppState>) -> AppResult<Vec<FolderSummary>> {
+    let conn = lock_conn(&state.conn)?;
+    Ok(db::get_folders(&conn)?)
+}
+
+#[tauri::command]
+fn get_month_buckets(state: State<'_, AppState>) -> AppResult<Vec<MonthBucket>> {
+    let conn = lock_conn(&state.conn)?;
+    Ok(db::get_month_buckets(&conn)?)
 }
 
 #[tauri::command]
 async fn scan_folder(
     state: State<'_, AppState>,
     folder_path: String,
-) -> Result<ScanResult, String> {
+) -> AppResult<ScanResult> {
     let conn_arc = Arc::clone(&state.conn);
     tauri::async_runtime::spawn_blocking(move || {
-        // Walk filesystem without locking SQLite so the UI stays responsive
         let collected = scanner::collect_folder_entries(&folder_path)?;
-        let mut conn = conn_arc.lock().map_err(|e| e.to_string())?;
+        let mut conn = lock_conn(&conn_arc)?;
         scanner::save_collected_scan(&mut conn, &folder_path, collected)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|_| AppError::OperationFailed("Background scan task failed".into()))?
 }
 
 #[tauri::command]
-fn remove_folder(state: State<'_, AppState>, folder_id: i64) -> Result<(), String> {
-    let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    db::remove_folder(&conn, folder_id).map_err(|e| e.to_string())
+fn remove_folder(state: State<'_, AppState>, folder_id: i64) -> AppResult<()> {
+    let conn = lock_conn(&state.conn)?;
+    Ok(db::remove_folder(&conn, folder_id)?)
 }
 
 #[tauri::command]
@@ -53,8 +62,8 @@ fn get_queue(
     month_key: Option<String>,
     folder_id: Option<i64>,
     include_reviewed: bool,
-) -> Result<Vec<MediaItem>, String> {
-    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+) -> AppResult<Vec<MediaItem>> {
+    let conn = lock_conn(&state.conn)?;
     db::get_queue(
         &conn,
         &mode,
@@ -62,13 +71,12 @@ fn get_queue(
         folder_id,
         include_reviewed,
     )
-    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_staged_trash(state: State<'_, AppState>) -> Result<Vec<MediaItem>, String> {
-    let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    db::get_staged_trash(&conn).map_err(|e| e.to_string())
+fn get_staged_trash(state: State<'_, AppState>) -> AppResult<Vec<MediaItem>> {
+    let conn = lock_conn(&state.conn)?;
+    Ok(db::get_staged_trash(&conn)?)
 }
 
 #[tauri::command]
@@ -76,17 +84,17 @@ fn set_item_status(
     state: State<'_, AppState>,
     item_id: i64,
     status: String,
-) -> Result<(), String> {
-    let conn = state.conn.lock().map_err(|e| e.to_string())?;
-    db::set_item_status(&conn, item_id, &status).map_err(|e| e.to_string())
+) -> AppResult<()> {
+    let conn = lock_conn(&state.conn)?;
+    db::set_item_status(&conn, item_id, &status)
 }
 
 #[tauri::command]
-async fn commit_staged_trash(state: State<'_, AppState>) -> Result<TrashResult, String> {
+async fn commit_staged_trash(state: State<'_, AppState>) -> AppResult<TrashResult> {
     let conn_arc = Arc::clone(&state.conn);
     tauri::async_runtime::spawn_blocking(move || trash_ops::commit_staged_trash(&conn_arc))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|_| AppError::OperationFailed("Background trash task failed".into()))?
 }
 
 #[tauri::command]
@@ -94,21 +102,23 @@ async fn move_month_media(
     state: State<'_, AppState>,
     month_key: String,
     target_dir: String,
-) -> Result<MoveResult, String> {
+) -> AppResult<MoveResult> {
     let conn_arc = Arc::clone(&state.conn);
     tauri::async_runtime::spawn_blocking(move || {
         move_ops::move_month_media(&conn_arc, &month_key, &target_dir)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|_| AppError::OperationFailed("Background move task failed".into()))?
 }
 
 #[tauri::command]
-async fn get_thumbnail(state: State<'_, AppState>, file_path: String) -> Result<String, String> {
+async fn get_thumbnail(state: State<'_, AppState>, file_path: String) -> AppResult<String> {
     let cache_dir = state.cache_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || media::get_or_create_thumbnail(&file_path, &cache_dir))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        media::get_or_create_thumbnail(&file_path, &cache_dir)
+    })
+    .await
+    .map_err(|_| AppError::OperationFailed("Background thumbnail task failed".into()))?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
