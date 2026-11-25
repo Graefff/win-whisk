@@ -5,6 +5,7 @@ import type {
   MediaItem,
   MediaStatus,
   MonthBucket,
+  MoveResult,
   QueueMode,
   ScanResult,
   TrashResult,
@@ -60,6 +61,13 @@ export async function setItemStatus(
 
 export async function commitStagedTrash(): Promise<TrashResult> {
   return invoke('commit_staged_trash');
+}
+
+export async function moveMonthMedia(
+  monthKey: string,
+  targetDir: string,
+): Promise<MoveResult> {
+  return invoke('move_month_media', { monthKey, targetDir });
 }
 
 export async function getThumbnailUrl(filePath: string): Promise<string> {

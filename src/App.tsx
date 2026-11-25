@@ -9,6 +9,7 @@ import {
   getMonthBuckets,
   getQueue,
   getStagedTrash,
+  moveMonthMedia,
   pickFolder,
   removeFolder,
   scanFolder,
@@ -33,6 +34,7 @@ export function App() {
   const [staged, setStaged] = useState<MediaItem[]>([]);
   const [view, setView] = useState<View>({ kind: 'dashboard' });
   const [scanning, setScanning] = useState(false);
+  const [movingMonth, setMovingMonth] = useState<string | null>(null);
   const [committing, setCommitting] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
 
@@ -116,6 +118,29 @@ export function App() {
     await refreshData();
   };
 
+  const handleMoveMonth = async (monthKey: string, label: string) => {
+    const targetDir = await pickFolder();
+    if (!targetDir) return;
+    setMovingMonth(monthKey);
+    try {
+      const res = await moveMonthMedia(monthKey, targetDir);
+      await refreshData();
+      const extra = [
+        res.skippedPaths.length > 0 ? `${res.skippedPaths.length} skipped (already exists)` : '',
+        res.failedPaths.length > 0 ? `${res.failedPaths.length} failed` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+      showBanner(
+        `Moved ${res.movedCount} items (${formatBytes(res.movedBytes)}) from ${label}${extra ? ` · ${extra}` : ''}.`,
+      );
+    } catch (err) {
+      showBanner(`Move failed: ${String(err)}`);
+    } finally {
+      setMovingMonth(null);
+    }
+  };
+
   const handleStartQueue = async (mode: QueueMode) => {
     const items = await getQueue(mode, false);
     if (items.length === 0) {
@@ -181,9 +206,11 @@ export function App() {
           stagedCount={staged.length}
           stagedBytes={stagedBytes}
           scanning={scanning}
+          movingMonth={movingMonth}
           onAddFolder={() => void handleAddFolder()}
           onRescanFolder={(p) => void handleRescanFolder(p)}
           onRemoveFolder={(id) => void handleRemoveFolder(id)}
+          onMoveMonth={(k, l) => void handleMoveMonth(k, l)}
           onStartQueue={(m) => void handleStartQueue(m)}
           onOpenReview={() => setView({ kind: 'review' })}
         />

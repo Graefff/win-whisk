@@ -1,6 +1,7 @@
 import {
   Calendar,
   CheckCircle2,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   HardDrive,
@@ -18,9 +19,11 @@ interface DashboardProps {
   stagedCount: number;
   stagedBytes: number;
   scanning: boolean;
+  movingMonth: string | null;
   onAddFolder: () => void;
   onRescanFolder: (path: string) => void;
   onRemoveFolder: (id: number) => void;
+  onMoveMonth: (monthKey: string, label: string) => void;
   onStartQueue: (mode: QueueMode) => void;
   onOpenReview: () => void;
 }
@@ -31,9 +34,11 @@ export function Dashboard({
   stagedCount,
   stagedBytes,
   scanning,
+  movingMonth,
   onAddFolder,
   onRescanFolder,
   onRemoveFolder,
+  onMoveMonth,
   onStartQueue,
   onOpenReview,
 }: DashboardProps) {
@@ -135,47 +140,76 @@ export function Dashboard({
                       ? Math.round((m.reviewedItems / m.totalItems) * 100)
                       : 0;
                   const done = m.totalItems > 0 && m.reviewedItems >= m.totalItems;
+                  const isMoving = movingMonth === m.monthKey;
 
                   return (
-                    <button
+                    <div
                       key={m.monthKey}
-                      type="button"
-                      onClick={() =>
-                        onStartQueue({
-                          kind: 'month',
-                          monthKey: m.monthKey,
-                          label: m.label,
-                        })
-                      }
-                      className="group flex flex-col rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 text-left transition hover:border-indigo-500/50 hover:bg-zinc-900"
+                      className="group flex flex-col rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 transition hover:border-indigo-500/50 hover:bg-zinc-900"
                     >
-                      <div className="flex w-full items-center justify-between">
-                        <span className="font-medium text-zinc-100 group-hover:text-indigo-300">
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onStartQueue({
+                              kind: 'month',
+                              monthKey: m.monthKey,
+                              label: m.label,
+                            })
+                          }
+                          className="min-w-0 flex-1 text-left font-medium text-zinc-100 group-hover:text-indigo-300"
+                        >
                           {m.label}
-                        </span>
-                        {done ? (
-                          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                        ) : (
-                          <span className="text-xs text-zinc-400">{pct}%</span>
-                        )}
+                        </button>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isMoving}
+                            title={`Move all media from ${m.label} to a folder`}
+                            onClick={() => onMoveMonth(m.monthKey, m.label)}
+                            className="flex items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-800/80 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-indigo-500/50 hover:bg-zinc-800 hover:text-indigo-300 disabled:opacity-50"
+                          >
+                            <FolderInput className="h-3 w-3" />
+                            {isMoving ? 'Moving...' : 'Move'}
+                          </button>
+
+                          {done ? (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                          ) : (
+                            <span className="text-xs text-zinc-400">{pct}%</span>
+                          )}
+                        </div>
                       </div>
 
-                      <div className="mt-2 flex items-center justify-between text-xs text-zinc-400">
-                        <span>
-                          {m.reviewedItems} / {m.totalItems} reviewed
-                        </span>
-                        <span>{formatBytes(m.totalBytes)}</span>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onStartQueue({
+                            kind: 'month',
+                            monthKey: m.monthKey,
+                            label: m.label,
+                          })
+                        }
+                        className="mt-2 flex w-full flex-col text-left"
+                      >
+                        <div className="flex w-full items-center justify-between text-xs text-zinc-400">
+                          <span>
+                            {m.reviewedItems} / {m.totalItems} reviewed
+                          </span>
+                          <span>{formatBytes(m.totalBytes)}</span>
+                        </div>
 
-                      <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-                        <div
-                          className={`h-full transition-all ${
-                            done ? 'bg-emerald-500' : 'bg-indigo-500'
-                          }`}
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </button>
+                        <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                          <div
+                            className={`h-full transition-all ${
+                              done ? 'bg-emerald-500' : 'bg-indigo-500'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </button>
+                    </div>
                   );
                 })}
               </div>

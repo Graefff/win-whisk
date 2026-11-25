@@ -1,9 +1,11 @@
 mod db;
 mod media;
+mod move_ops;
 mod scanner;
 mod trash_ops;
 
 use db::{AppState, FolderSummary, MediaItem, MonthBucket};
+use move_ops::MoveResult;
 use scanner::ScanResult;
 use std::fs;
 use std::sync::{Arc, Mutex};
@@ -88,6 +90,20 @@ async fn commit_staged_trash(state: State<'_, AppState>) -> Result<TrashResult, 
 }
 
 #[tauri::command]
+async fn move_month_media(
+    state: State<'_, AppState>,
+    month_key: String,
+    target_dir: String,
+) -> Result<MoveResult, String> {
+    let conn_arc = Arc::clone(&state.conn);
+    tauri::async_runtime::spawn_blocking(move || {
+        move_ops::move_month_media(&conn_arc, &month_key, &target_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn get_thumbnail(state: State<'_, AppState>, file_path: String) -> Result<String, String> {
     let cache_dir = state.cache_dir.clone();
     tauri::async_runtime::spawn_blocking(move || media::get_or_create_thumbnail(&file_path, &cache_dir))
@@ -144,6 +160,7 @@ pub fn run() {
             get_staged_trash,
             set_item_status,
             commit_staged_trash,
+            move_month_media,
             get_thumbnail
         ])
         .run(tauri::generate_context!())

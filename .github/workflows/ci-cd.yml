@@ -2,10 +2,21 @@ name: CI/CD & Security
 
 on:
   push:
-    branches: ["**"]
-    tags: ["v*"]
+    branches: ["main"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump override (auto-detects from commit if 'auto')"
+        required: true
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+          - none
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -16,8 +27,9 @@ permissions:
 
 jobs:
   security-build-release:
-    name: Security, Test, Build & Package (Windows x64)
+    name: Security, Test, Build & Release (Windows x64)
     runs-on: windows-latest
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
     defaults:
       run:
         shell: pwsh
@@ -25,6 +37,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -67,23 +81,37 @@ jobs:
           cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path src-tauri/Cargo.toml
 
+      - name: Auto-bump version & tag from commit
+        id: bump
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.bump != 'none')
+        run: |
+          $arg = if ("${{ inputs.bump }}" -and "${{ inputs.bump }}" -ne "auto") { "${{ inputs.bump }}" } else { "--from-commit" }
+          $next = (node scripts/bump-version.mjs $arg).Trim()
+          echo "tag=v$next" >> $env:GITHUB_OUTPUT
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json src-tauri/Cargo.toml src-tauri/tauri.conf.json
+          git commit -m "chore(release): v$next [skip ci]"
+          git tag "v$next"
+          git push origin HEAD:main "v$next"
+
       - name: Build Windows executables (EXE & NSIS)
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: steps.bump.outputs.tag != ''
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx tauri build --bundles nsis
 
       - name: Package portable version & SHA-256 checksums
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: steps.bump.outputs.tag != ''
         run: |
           $releaseDir = "src-tauri/target/release"
           $outDir = "release-artifacts"
           $portableDir = "$outDir/win-defenestrate-portable-x64"
+          $tag = "${{ steps.bump.outputs.tag }}"
 
           New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
 
-          # Copy standalone exe and create portable bundle
           Copy-Item "$releaseDir/win-defenestrate.exe" "$outDir/win-defenestrate.exe" -Force
           Copy-Item "$releaseDir/win-defenestrate.exe" "$portableDir/win-defenestrate.exe" -Force
           New-Item -ItemType File -Path "$portableDir/.portable" -Force | Out-Null
@@ -92,14 +120,11 @@ jobs:
           Compress-Archive -Path "$portableDir/*" -DestinationPath "$outDir/win-defenestrate-x64-portable.zip" -Force
           Remove-Item $portableDir -Recurse -Force
 
-          # Copy NSIS installer and updater signature (.sig)
           Get-ChildItem "$releaseDir/bundle/nsis/*-setup.exe*" | Copy-Item -Destination $outDir -Force
 
-          # Generate latest.json for Tauri in-app updater when signed on v* tags
           $sigFile = Get-ChildItem "$outDir/*-setup.exe.sig" | Select-Object -First 1
           $exeFile = Get-ChildItem "$outDir/*-setup.exe" | Select-Object -First 1
           if ($sigFile -and $exeFile) {
-            $tag = $env:GITHUB_REF_NAME
             $ver = $tag -replace '^v', ''
             $sig = (Get-Content $sigFile.FullName -Raw).Trim()
             $manifest = @{
@@ -116,7 +141,6 @@ jobs:
             Set-Content -Path "$outDir/latest.json" -Value $manifest
           }
 
-          # Generate SHA-256 checksums
           Get-ChildItem $outDir -File | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
@@ -125,16 +149,17 @@ jobs:
           Get-ChildItem $outDir
 
       - name: Upload workflow artifacts
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: steps.bump.outputs.tag != ''
         uses: actions/upload-artifact@v5
         with:
           name: win-defenestrate-windows-x64
           path: release-artifacts/*
           if-no-files-found: error
 
-      - name: Publish GitHub Release (on v* tags)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release
+        if: steps.bump.outputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.bump.outputs.tag }}
           files: release-artifacts/*
           generate_release_notes: true

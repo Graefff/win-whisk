@@ -52,3 +52,10 @@ export interface TrashResult {
   freedBytes: number;
   failedPaths: string[];
 }
+
+export interface MoveResult {
+  movedCount: number;
+  movedBytes: number;
+  skippedPaths: string[];
+  failedPaths: string[];
+}
