@@ -48,7 +48,30 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void refreshData();
+    let active = true;
+    const init = async () => {
+      const [f, m, s] = await Promise.all([
+        getFolders(),
+        getMonthBuckets(),
+        getStagedTrash(),
+      ]);
+      if (!active) return;
+      setFolders(f);
+      setMonths(m);
+      setStaged(s);
+
+      // Automatically pick up any new/removed media in watched folders
+      if (f.length > 0) {
+        await Promise.allSettled(f.map((folder) => scanFolder(folder.path)));
+        if (active) {
+          await refreshData();
+        }
+      }
+    };
+    void init();
+    return () => {
+      active = false;
+    };
   }, [refreshData]);
 
   const showBanner = (msg: string) => {

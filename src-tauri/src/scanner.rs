@@ -1,6 +1,6 @@
 use crate::db::timestamp_to_month_key;
-use chrono::{Local, NaiveDateTime, TimeZone};
 use exif::{In, Reader, Tag};
+use jiff::{civil::DateTime as CivilDateTime, tz::TimeZone, Timestamp};
 use jwalk::WalkDir;
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -41,58 +41,72 @@ fn extract_exif_timestamp(path: &Path) -> Option<i64> {
         let date_part = raw_trimmed[0..10].replace(':', "-");
         let time_part = &raw_trimmed[11..19];
         let full = format!("{date_part} {time_part}");
-        if let Ok(naive) = NaiveDateTime::parse_from_str(&full, "%Y-%m-%d %H:%M:%S") {
-            return Local
-                .from_local_datetime(&naive)
-                .single()
-                .map(|dt| dt.timestamp());
+        if let Ok(naive) = CivilDateTime::strptime("%Y-%m-%d %H:%M:%S", &full) {
+            return naive
+                .to_zoned(TimeZone::system())
+                .ok()
+                .map(|z| z.timestamp().as_second());
         }
     }
     None
 }
 
-pub fn scan_folder(conn: &mut Connection, folder_path: &str) -> Result<ScanResult, String> {
+pub struct ScannedEntry {
+    pub path: String,
+    pub file_name: String,
+    pub ext: String,
+    pub media_type: String,
+    pub size_bytes: i64,
+    pub captured_at: i64,
+    pub month_key: String,
+}
+
+pub struct CollectedScan {
+    pub folder_name: String,
+    pub entries: Vec<ScannedEntry>,
+    pub seen_paths: HashSet<String>,
+}
+
+fn is_network_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    if raw.starts_with("\\\\") {
+        return true;
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        let s = canon.to_string_lossy();
+        return s.starts_with("\\\\?\\UNC\\") || s.starts_with("\\\\");
+    }
+    false
+}
+
+/// Walks the filesystem without holding any database lock.
+pub fn collect_folder_entries(folder_path: &str) -> Result<CollectedScan, String> {
     let path_obj = Path::new(folder_path);
     if !path_obj.exists() || !path_obj.is_dir() {
         return Err(format!("Folder does not exist: {folder_path}"));
     }
 
-    let now = Local::now().timestamp();
+    let now = Timestamp::now().as_second();
     let folder_name = path_obj
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(folder_path)
         .to_string();
 
-    conn.execute(
-        "INSERT INTO folders (path, name, last_scanned_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT(path) DO UPDATE SET name = excluded.name, last_scanned_at = excluded.last_scanned_at",
-        params![folder_path, folder_name, now],
-    )
-    .map_err(|e| e.to_string())?;
-
-    let folder_id: i64 = conn
-        .query_row(
-            "SELECT id FROM folders WHERE path = ?1",
-            params![folder_path],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-
-    struct ScannedEntry {
-        path: String,
-        file_name: String,
-        ext: String,
-        media_type: String,
-        size_bytes: i64,
-        captured_at: i64,
-        month_key: String,
-    }
-
+    let skip_exif = is_network_path(path_obj);
     let mut entries = Vec::new();
     let mut seen_paths = HashSet::new();
 
-    for entry in WalkDir::new(path_obj).skip_hidden(true) {
+    // Limit jwalk parallelism on network shares to avoid saturating SMB connections
+    let walk = if skip_exif {
+        WalkDir::new(path_obj)
+            .skip_hidden(true)
+            .parallelism(jwalk::Parallelism::RayonNewPool(2))
+    } else {
+        WalkDir::new(path_obj).skip_hidden(true)
+    };
+
+    for entry in walk {
         let Ok(entry) = entry else { continue };
         if !entry.file_type().is_file() {
             continue;
@@ -117,11 +131,12 @@ pub fn scan_folder(conn: &mut Connection, folder_path: &str) -> Result<ScanResul
             .map(|d| d.as_secs() as i64)
             .unwrap_or(now);
 
-        let captured_at = if matches!(ext.as_str(), "jpg" | "jpeg" | "heic" | "heif") {
-            extract_exif_timestamp(&p).unwrap_or(fallback_ts)
-        } else {
-            fallback_ts
-        };
+        let captured_at =
+            if !skip_exif && matches!(ext.as_str(), "jpg" | "jpeg" | "heic" | "heif") {
+                extract_exif_timestamp(&p).unwrap_or(fallback_ts)
+            } else {
+                fallback_ts
+            };
 
         let month_key = timestamp_to_month_key(captured_at);
         let path_str = p.to_string_lossy().to_string();
@@ -142,6 +157,40 @@ pub fn scan_folder(conn: &mut Connection, folder_path: &str) -> Result<ScanResul
             month_key,
         });
     }
+
+    Ok(CollectedScan {
+        folder_name,
+        entries,
+        seen_paths,
+    })
+}
+
+pub fn save_collected_scan(
+    conn: &mut Connection,
+    folder_path: &str,
+    collected: CollectedScan,
+) -> Result<ScanResult, String> {
+    let now = Timestamp::now().as_second();
+    conn.execute(
+        "INSERT INTO folders (path, name, last_scanned_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(path) DO UPDATE SET name = excluded.name, last_scanned_at = excluded.last_scanned_at",
+        params![folder_path, collected.folder_name, now],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let folder_id: i64 = conn
+        .query_row(
+            "SELECT id FROM folders WHERE path = ?1",
+            params![folder_path],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let CollectedScan {
+        entries,
+        seen_paths,
+        ..
+    } = collected;
 
     let existing_paths: Vec<(i64, String)> = {
         let mut stmt = conn

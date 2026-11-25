@@ -6,7 +6,7 @@ mod trash_ops;
 use db::{AppState, FolderSummary, MediaItem, MonthBucket};
 use scanner::ScanResult;
 use std::fs;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{Manager, State};
 use trash_ops::TrashResult;
 
@@ -23,9 +23,19 @@ fn get_month_buckets(state: State<'_, AppState>) -> Result<Vec<MonthBucket>, Str
 }
 
 #[tauri::command]
-fn scan_folder(state: State<'_, AppState>, folder_path: String) -> Result<ScanResult, String> {
-    let mut conn = state.conn.lock().map_err(|e| e.to_string())?;
-    scanner::scan_folder(&mut conn, &folder_path)
+async fn scan_folder(
+    state: State<'_, AppState>,
+    folder_path: String,
+) -> Result<ScanResult, String> {
+    let conn_arc = Arc::clone(&state.conn);
+    tauri::async_runtime::spawn_blocking(move || {
+        // Walk filesystem without locking SQLite so the UI stays responsive
+        let collected = scanner::collect_folder_entries(&folder_path)?;
+        let mut conn = conn_arc.lock().map_err(|e| e.to_string())?;
+        scanner::save_collected_scan(&mut conn, &folder_path, collected)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -70,14 +80,19 @@ fn set_item_status(
 }
 
 #[tauri::command]
-fn commit_staged_trash(state: State<'_, AppState>) -> Result<TrashResult, String> {
-    let mut conn = state.conn.lock().map_err(|e| e.to_string())?;
-    trash_ops::commit_staged_trash(&mut conn)
+async fn commit_staged_trash(state: State<'_, AppState>) -> Result<TrashResult, String> {
+    let conn_arc = Arc::clone(&state.conn);
+    tauri::async_runtime::spawn_blocking(move || trash_ops::commit_staged_trash(&conn_arc))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn get_thumbnail(state: State<'_, AppState>, file_path: String) -> Result<String, String> {
-    media::get_or_create_thumbnail(&file_path, &state.cache_dir)
+async fn get_thumbnail(state: State<'_, AppState>, file_path: String) -> Result<String, String> {
+    let cache_dir = state.cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || media::get_or_create_thumbnail(&file_path, &cache_dir))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -103,10 +118,7 @@ pub fn run() {
 
             let data_dir = match portable_dir {
                 Some(dir) => dir,
-                None => app
-                    .path()
-                    .app_local_data_dir()
-                    .expect("failed to resolve local app data dir"),
+                None => app.path().app_local_data_dir()?,
             };
             fs::create_dir_all(&data_dir)?;
 
@@ -117,7 +129,7 @@ pub fn run() {
             let conn = db::init_db(&db_path)?;
 
             app.manage(AppState {
-                conn: Mutex::new(conn),
+                conn: Arc::new(Mutex::new(conn)),
                 cache_dir,
             });
 

@@ -1,6 +1,7 @@
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -10,8 +11,11 @@ pub struct TrashResult {
     pub failed_paths: Vec<String>,
 }
 
-pub fn commit_staged_trash(conn: &mut Connection) -> Result<TrashResult, String> {
+/// Moves all staged_trash items to the Windows Recycle Bin without holding
+/// the SQLite mutex during filesystem I/O.
+pub fn commit_staged_trash(conn_arc: &Arc<Mutex<Connection>>) -> Result<TrashResult, String> {
     let staged: Vec<(i64, String, i64)> = {
+        let conn = conn_arc.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare("SELECT id, path, size_bytes FROM media_items WHERE status = 'staged_trash'")
             .map_err(|e| e.to_string())?;
@@ -33,7 +37,6 @@ pub fn commit_staged_trash(conn: &mut Connection) -> Result<TrashResult, String>
     let mut freed_bytes = 0i64;
     let mut failed_paths = Vec::new();
 
-    // Try batching all existing files to the Windows Recycle Bin first
     let existing_paths: Vec<&Path> = staged
         .iter()
         .map(|(_, p, _)| Path::new(p.as_str()))
@@ -52,7 +55,6 @@ pub fn commit_staged_trash(conn: &mut Connection) -> Result<TrashResult, String>
             freed_bytes += *size;
         }
     } else {
-        // Fallback per-file so one locked file doesn't block the rest
         for (id, path, size) in &staged {
             let p = Path::new(path.as_str());
             if !p.exists() || trash::delete(p).is_ok() {
@@ -65,6 +67,7 @@ pub fn commit_staged_trash(conn: &mut Connection) -> Result<TrashResult, String>
     }
 
     if !trashed_ids.is_empty() {
+        let mut conn = conn_arc.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         {
             let mut stmt = tx

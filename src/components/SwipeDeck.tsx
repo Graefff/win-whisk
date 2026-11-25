@@ -73,6 +73,8 @@ export function SwipeDeck({
     }
   }, []);
 
+  useEffect(() => () => releaseVideo(), [releaseVideo]);
+
   const commitSwipe = useCallback(
     async (direction: 'left' | 'right') => {
       if (!currentItem || busy) return;

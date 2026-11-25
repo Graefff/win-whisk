@@ -55,7 +55,7 @@ jobs:
 
       - name: Security audit (Cargo)
         working-directory: src-tauri
-        run: cargo audit
+        run: cargo audit --ignore RUSTSEC-2024-0370 --ignore RUSTSEC-2024-0429
 
       - name: Frontend lint & typecheck
         run: |

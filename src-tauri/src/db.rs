@@ -1,11 +1,11 @@
-use chrono::{DateTime, Local, TimeZone};
+use jiff::{civil, tz::TimeZone, Timestamp};
 use rusqlite::{params, Connection, Result};
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub struct AppState {
-    pub conn: Mutex<Connection>,
+    pub conn: Arc<Mutex<Connection>>,
     pub cache_dir: PathBuf,
 }
 
@@ -88,9 +88,9 @@ pub fn init_db(db_path: &PathBuf) -> Result<Connection> {
 pub fn format_month_label(month_key: &str) -> String {
     let parts: Vec<&str> = month_key.split('-').collect();
     if parts.len() == 2 {
-        if let (Ok(year), Ok(month)) = (parts[0].parse::<i32>(), parts[1].parse::<u32>()) {
-            if let Some(dt) = Local.with_ymd_and_hms(year, month, 1, 0, 0, 0).single() {
-                return dt.format("%B %Y").to_string();
+        if let (Ok(year), Ok(month)) = (parts[0].parse::<i16>(), parts[1].parse::<i8>()) {
+            if let Ok(d) = civil::Date::new(year, month, 1) {
+                return d.strftime("%B %Y").to_string();
             }
         }
     }
@@ -257,8 +257,9 @@ pub fn remove_folder(conn: &Connection, folder_id: i64) -> Result<()> {
 }
 
 pub fn timestamp_to_month_key(ts: i64) -> String {
-    DateTime::from_timestamp(ts, 0)
-        .map(|dt| dt.with_timezone(&Local).format("%Y-%m").to_string())
+    Timestamp::from_second(ts)
+        .ok()
+        .map(|t| t.to_zoned(TimeZone::system()).strftime("%Y-%m").to_string())
         .unwrap_or_else(|| "1970-01".to_string())
 }
 

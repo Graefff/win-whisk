@@ -370,10 +370,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
  "serde",
- "wasm-bindgen",
  "windows-link",
 ]
 
@@ -5007,9 +5005,9 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 name = "win-defenestrate"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "hex",
  "image",
+ "jiff 0.2.46",
  "jwalk",
  "kamadak-exif",
  "log",
