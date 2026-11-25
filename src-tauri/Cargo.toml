@@ -1,6 +1,6 @@
 [package]
 name = "win-defenestrate"
-version = "0.2.1"
+version = "0.3.0"
 description = "Fast, local Sponge-style gallery cleaner for Windows"
 authors = ["Gustavo Souza"]
 edition = "2021"
