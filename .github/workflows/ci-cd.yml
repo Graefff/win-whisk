@@ -64,6 +64,9 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build Windows executables (EXE, MSI, NSIS)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx tauri build
 
       - name: Package portable version & SHA-256 checksums
@@ -83,9 +86,30 @@ jobs:
           Compress-Archive -Path "$portableDir/*" -DestinationPath "$outDir/win-defenestrate-x64-portable.zip" -Force
           Remove-Item $portableDir -Recurse -Force
 
-          # Copy MSI and NSIS installers
+          # Copy MSI, NSIS installers, and updater signatures (.sig)
           Get-ChildItem "$releaseDir/bundle/msi/*.msi" | Copy-Item -Destination $outDir -Force
-          Get-ChildItem "$releaseDir/bundle/nsis/*-setup.exe" | Copy-Item -Destination $outDir -Force
+          Get-ChildItem "$releaseDir/bundle/nsis/*-setup.exe*" | Copy-Item -Destination $outDir -Force
+
+          # Generate latest.json for Tauri in-app updater when signed on v* tags
+          $sigFile = Get-ChildItem "$outDir/*-setup.exe.sig" | Select-Object -First 1
+          $exeFile = Get-ChildItem "$outDir/*-setup.exe" | Select-Object -First 1
+          if ($sigFile -and $exeFile) {
+            $tag = $env:GITHUB_REF_NAME
+            $ver = $tag -replace '^v', ''
+            $sig = (Get-Content $sigFile.FullName -Raw).Trim()
+            $manifest = @{
+              version = $ver
+              notes = "Release $tag"
+              pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+              platforms = @{
+                "windows-x86_64" = @{
+                  signature = $sig
+                  url = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$tag/$($exeFile.Name)"
+                }
+              }
+            } | ConvertTo-Json -Depth 5
+            Set-Content -Path "$outDir/latest.json" -Value $manifest
+          }
 
           # Generate SHA-256 checksums
           Get-ChildItem $outDir -File | Sort-Object Name | ForEach-Object {

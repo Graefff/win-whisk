@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { formatBytes } from '../lib/api';
 import type { FolderSummary, MonthBucket, QueueMode } from '../types/media';
+import { UpdateBanner } from './UpdateBanner';
 
 interface DashboardProps {
   folders: FolderSummary[];
@@ -58,6 +59,7 @@ export function Dashboard({
         </div>
 
         <div className="flex items-center gap-3">
+          <UpdateBanner />
           <button
             type="button"
             onClick={() =>
