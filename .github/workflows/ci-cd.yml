@@ -14,7 +14,9 @@ jobs:
   security-build-release:
     name: Security, Test, Build & Package (Windows x64)
     runs-on: windows-latest
-    shell: pwsh
+    defaults:
+      run:
+        shell: pwsh
 
     steps:
       - name: Checkout repository
