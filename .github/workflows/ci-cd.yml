@@ -53,9 +53,15 @@ jobs:
           }
 
       - name: Secret scan (Gitleaks)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          choco install gitleaks -y --no-progress | Out-Null
-          gitleaks detect --source . --no-banner --redact --log-opts="-n 5"
+          $glDir = "$env:RUNNER_TEMP\gitleaks"
+          New-Item -ItemType Directory -Path $glDir -Force | Out-Null
+          gh release download --repo gitleaks/gitleaks --pattern "*windows_x64.zip" --dir $glDir
+          $zip = Get-ChildItem "$glDir\*windows_x64.zip" | Select-Object -First 1
+          Expand-Archive $zip.FullName -DestinationPath $glDir -Force
+          & "$glDir\gitleaks.exe" detect --source . --no-banner --redact --log-opts="-n 5"
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
