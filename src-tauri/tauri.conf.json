@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "win-defenestrate",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "identifier": "com.gustavosouza.win-defenestrate",
   "build": {
     "frontendDist": "../dist",
