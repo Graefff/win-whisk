@@ -7,6 +7,7 @@ import {
 import {
   ArrowLeft,
   Check,
+  ImageOff,
   Info,
   RotateCcw,
   Trash2,
@@ -15,6 +16,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSwipeShortcuts } from '../hooks/useSwipeShortcuts';
 import { formatBytes, formatDate, getMediaUrl } from '../lib/api';
 import type { MediaItem, MediaStatus, QueueMode } from '../types/media';
+import { FileDetailsPane } from './FileDetailsPane';
 
 interface SwipeDeckProps {
   mode: QueueMode;
@@ -45,6 +47,8 @@ export function SwipeDeck({
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [showInfo, setShowInfo] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const x = useMotionValue(0);
@@ -53,6 +57,9 @@ export function SwipeDeck({
   const keepOpacity = useTransform(x, [0, 40, 160], [0, 0.35, 1]);
 
   const currentItem = items[currentIndex] ?? null;
+  const mediaKey = currentItem ? `${currentItem.id}-${retryNonce}` : null;
+  const mediaError = mediaKey !== null && failedKey === mediaKey;
+
   const progressPct =
     items.length > 0 ? Math.min(100, Math.round((currentIndex / items.length) * 100)) : 0;
 
@@ -194,9 +201,10 @@ export function SwipeDeck({
         />
       </div>
 
-      {/* Main Stage */}
-      <main className="relative flex flex-1 items-center justify-center overflow-hidden p-6">
-        {!currentItem ? (
+      {/* Main Stage + Optional Right Details Pane */}
+      <div className="flex flex-1 overflow-hidden">
+        <main className="relative flex flex-1 items-center justify-center overflow-hidden p-6">
+          {!currentItem ? (
           <div className="flex max-w-md flex-col items-center rounded-2xl border border-zinc-800 bg-zinc-900/50 p-10 text-center">
             <Check className="mb-3 h-12 w-12 text-emerald-400" />
             <h3 className="text-lg font-semibold">Bucket cleared!</h3>
@@ -256,21 +264,54 @@ export function SwipeDeck({
                 KEEP
               </motion.div>
 
-              {currentItem.mediaType === 'image' ? (
+              {mediaError ? (
+                <div className="flex max-w-sm flex-col items-center px-6 text-center">
+                  <ImageOff className="mb-3 h-12 w-12 text-zinc-500" />
+                  <p className="text-sm font-medium text-zinc-200">Unable to load media</p>
+                  <p className="mt-1 text-xs text-zinc-400">
+                    The file may have been moved, deleted, or the network share is offline.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFailedKey(null);
+                      setRetryNonce((n) => n + 1);
+                    }}
+                    className="mt-4 flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Retry
+                  </button>
+                </div>
+              ) : currentItem.mediaType === 'image' ? (
                 <img
-                  src={getMediaUrl(currentItem.path)}
+                  key={mediaKey}
+                  src={
+                    retryNonce > 0
+                      ? `${getMediaUrl(currentItem.path)}?retry=${retryNonce}`
+                      : getMediaUrl(currentItem.path)
+                  }
                   alt={currentItem.fileName}
                   draggable={false}
+                  onLoad={() => setFailedKey(null)}
+                  onError={() => setFailedKey(mediaKey)}
                   className="max-h-full max-w-full object-contain"
                 />
               ) : (
                 <video
+                  key={mediaKey}
                   ref={videoRef}
-                  src={getMediaUrl(currentItem.path)}
+                  src={
+                    retryNonce > 0
+                      ? `${getMediaUrl(currentItem.path)}?retry=${retryNonce}`
+                      : getMediaUrl(currentItem.path)
+                  }
                   controls
                   autoPlay
                   loop
                   playsInline
+                  onLoadedData={() => setFailedKey(null)}
+                  onError={() => setFailedKey(mediaKey)}
                   className="max-h-full max-w-full rounded-xl"
                 />
               )}
@@ -284,34 +325,14 @@ export function SwipeDeck({
                 </div>
               </div>
             </motion.div>
-
-            {/* Optional Info Drawer */}
-            {showInfo && (
-              <div className="absolute right-4 bottom-4 z-30 w-80 rounded-xl border border-zinc-700/80 bg-zinc-900/95 p-4 text-xs shadow-xl backdrop-blur">
-                <div className="font-semibold text-zinc-100">File Details</div>
-                <div className="mt-2 space-y-1.5 text-zinc-300">
-                  <div className="break-all">
-                    <span className="text-zinc-500">Path: </span>
-                    {currentItem.path}
-                  </div>
-                  <div>
-                    <span className="text-zinc-500">Size: </span>
-                    {formatBytes(currentItem.sizeBytes)}
-                  </div>
-                  <div>
-                    <span className="text-zinc-500">Date: </span>
-                    {formatDate(currentItem.capturedAt)}
-                  </div>
-                  <div>
-                    <span className="text-zinc-500">Type: </span>
-                    {currentItem.ext.toUpperCase()} ({currentItem.mediaType})
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         )}
-      </main>
+        </main>
+
+        {showInfo && currentItem && (
+          <FileDetailsPane item={currentItem} onClose={() => setShowInfo(false)} />
+        )}
+      </div>
 
       {/* Bottom Action Bar */}
       {currentItem && (

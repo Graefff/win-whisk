@@ -40,11 +40,16 @@ async fn scan_folder(
     state: State<'_, AppState>,
     folder_path: String,
 ) -> AppResult<ScanResult> {
+    let known_files = {
+        let conn = lock_conn(&state.conn)?;
+        scanner::load_known_folder_files(&conn, &folder_path)?
+    };
     let conn_arc = Arc::clone(&state.conn);
     tauri::async_runtime::spawn_blocking(move || {
-        let collected = scanner::collect_folder_entries_with_progress(&folder_path, |progress| {
-            let _ = app.emit("scan-progress", progress);
-        })?;
+        let collected =
+            scanner::collect_folder_entries_with_known(&folder_path, &known_files, |progress| {
+                let _ = app.emit("scan-progress", progress);
+            })?;
         let mut conn = lock_conn(&conn_arc)?;
         scanner::save_collected_scan(&mut conn, &folder_path, collected)
     })

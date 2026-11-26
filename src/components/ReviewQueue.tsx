@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowLeft, Film, RotateCcw, Trash2 } from 'lucide-react';
+import { ArrowLeft, Film, ImageOff, RotateCcw, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   acquireVideoPreviewSlot,
@@ -36,6 +36,8 @@ function ThumbCard({
 }) {
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
   const [videoReadyToLoad, setVideoReadyToLoad] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const videoSlotHeldRef = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -51,10 +53,16 @@ function ThumbCard({
     if (item.mediaType === 'image') {
       getThumbnailUrl(item.path)
         .then((url) => {
-          if (active) setThumbUrl(url);
+          if (active) {
+            setLoadFailed(false);
+            setThumbUrl(url);
+          }
         })
         .catch(() => {
-          if (active) setThumbUrl(null);
+          if (active) {
+            setThumbUrl(null);
+            setLoadFailed(true);
+          }
         });
     } else if (!committing) {
       acquireVideoPreviewSlot().then(() => {
@@ -70,7 +78,7 @@ function ThumbCard({
       active = false;
       releaseVideoSlotIfHeld();
     };
-  }, [item, committing, releaseVideoSlotIfHeld]);
+  }, [item, committing, retryNonce, releaseVideoSlotIfHeld]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -87,7 +95,23 @@ function ThumbCard({
   return (
     <div className="group relative flex flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900">
       <div className="relative flex aspect-square items-center justify-center overflow-hidden bg-zinc-950">
-        {item.mediaType === 'video' ? (
+        {loadFailed ? (
+          <div className="flex flex-col items-center gap-2 px-3 text-center text-zinc-400">
+            <ImageOff className="h-6 w-6 text-zinc-500" />
+            <span className="text-[11px]">Unavailable</span>
+            <button
+              type="button"
+              onClick={() => {
+                setLoadFailed(false);
+                setVideoReadyToLoad(false);
+                setRetryNonce((n) => n + 1);
+              }}
+              className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 transition hover:bg-zinc-700"
+            >
+              Retry
+            </button>
+          </div>
+        ) : item.mediaType === 'video' ? (
           committing || !videoReadyToLoad ? (
             <div className="flex flex-col items-center gap-1 text-zinc-400">
               <Film className="h-8 w-8" />
@@ -96,13 +120,21 @@ function ThumbCard({
           ) : (
             <>
               <video
+                key={`${item.id}-${retryNonce}`}
                 ref={videoRef}
-                src={`${getMediaUrl(item.path)}#t=0.5`}
+                src={
+                  retryNonce > 0
+                    ? `${getMediaUrl(item.path)}?retry=${retryNonce}#t=0.5`
+                    : `${getMediaUrl(item.path)}#t=0.5`
+                }
                 preload="metadata"
                 muted
                 playsInline
                 onLoadedData={releaseVideoSlotIfHeld}
-                onError={releaseVideoSlotIfHeld}
+                onError={() => {
+                  releaseVideoSlotIfHeld();
+                  setLoadFailed(true);
+                }}
                 className="h-full w-full object-cover"
               />
               <div className="pointer-events-none absolute top-2 left-2 flex items-center gap-1 rounded-md bg-zinc-950/80 px-1.5 py-0.5 text-[10px] font-medium uppercase text-zinc-200 backdrop-blur">
@@ -113,9 +145,11 @@ function ThumbCard({
           )
         ) : thumbUrl ? (
           <img
-            src={thumbUrl}
+            key={`${item.id}-${retryNonce}`}
+            src={retryNonce > 0 ? `${thumbUrl}?retry=${retryNonce}` : thumbUrl}
             alt={item.fileName}
             loading="lazy"
+            onError={() => setLoadFailed(true)}
             className="h-full w-full object-cover"
           />
         ) : (

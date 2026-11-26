@@ -78,9 +78,33 @@ pub struct CollectedScan {
     pub seen_paths: HashSet<String>,
 }
 
-/// Walks the filesystem without holding any database lock, emitting periodic progress.
-pub fn collect_folder_entries_with_progress<F>(
+/// Loads `(path -> (size_bytes, captured_at))` for an already-indexed folder so
+/// re-scans can skip opening unchanged files to re-parse EXIF headers.
+pub fn load_known_folder_files(
+    conn: &Connection,
     folder_path: &str,
+) -> AppResult<HashMap<String, (i64, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.path, m.size_bytes, m.captured_at
+         FROM media_items m
+         INNER JOIN folders f ON f.id = m.folder_id
+         WHERE f.path = ?1 AND m.status != 'trashed'",
+    )?;
+    let rows = stmt.query_map(params![folder_path], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            (row.get::<_, i64>(1)?, row.get::<_, i64>(2)?),
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<HashMap<_, _>>>()?)
+}
+
+/// Walks the filesystem without holding any database lock, emitting periodic progress.
+/// Files present in `known_files` with matching `size_bytes` reuse their stored `captured_at`
+/// without re-reading EXIF headers.
+pub fn collect_folder_entries_with_known<F>(
+    folder_path: &str,
+    known_files: &HashMap<String, (i64, i64)>,
     on_progress: F,
 ) -> AppResult<CollectedScan>
 where
@@ -126,22 +150,40 @@ where
             continue;
         };
         let size_bytes = meta.len() as i64;
-        let fallback_ts = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(now);
+        let path_str = p.to_string_lossy().to_string();
 
-        let captured_at =
+        let captured_at = if let Some(&(known_size, known_captured_at)) = known_files.get(&path_str)
+        {
+            if known_size == size_bytes {
+                known_captured_at
+            } else {
+                let fallback_ts = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(now);
+                if !skip_exif && matches!(ext.as_str(), "jpg" | "jpeg" | "heic" | "heif") {
+                    extract_exif_timestamp(&p).unwrap_or(fallback_ts)
+                } else {
+                    fallback_ts
+                }
+            }
+        } else {
+            let fallback_ts = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(now);
             if !skip_exif && matches!(ext.as_str(), "jpg" | "jpeg" | "heic" | "heif") {
                 extract_exif_timestamp(&p).unwrap_or(fallback_ts)
             } else {
                 fallback_ts
-            };
+            }
+        };
 
         let month_key = timestamp_to_month_key(captured_at);
-        let path_str = p.to_string_lossy().to_string();
         let file_name = p
             .file_name()
             .and_then(|n| n.to_str())
@@ -181,7 +223,7 @@ where
 
 #[cfg(test)]
 pub fn collect_folder_entries(folder_path: &str) -> AppResult<CollectedScan> {
-    collect_folder_entries_with_progress(folder_path, |_| {})
+    collect_folder_entries_with_known(folder_path, &HashMap::new(), |_| {})
 }
 
 pub fn save_collected_scan(
@@ -321,6 +363,24 @@ mod tests {
             .unwrap();
         assert_eq!(kept_count, 1);
         assert_eq!(unrev_count, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_known_files_reuses_captured_at_when_size_matches() {
+        let dir = std::env::temp_dir().join(format!("wd_known_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f1 = dir.join("photo.jpg");
+        std::fs::write(&f1, b"img1").unwrap();
+
+        let mut known = HashMap::new();
+        known.insert(f1.to_string_lossy().to_string(), (4_i64, 1_700_000_000_i64));
+
+        let collected =
+            collect_folder_entries_with_known(&dir.to_string_lossy(), &known, |_| {}).unwrap();
+        assert_eq!(collected.entries.len(), 1);
+        assert_eq!(collected.entries[0].captured_at, 1_700_000_000);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
