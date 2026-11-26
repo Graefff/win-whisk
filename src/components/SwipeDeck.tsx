@@ -53,6 +53,8 @@ export function SwipeDeck({
   const keepOpacity = useTransform(x, [0, 40, 160], [0, 0.35, 1]);
 
   const currentItem = items[currentIndex] ?? null;
+  const progressPct =
+    items.length > 0 ? Math.min(100, Math.round((currentIndex / items.length) * 100)) : 0;
 
   // Preload next 2 images
   useEffect(() => {
@@ -151,7 +153,7 @@ export function SwipeDeck({
           <div>
             <h2 className="text-sm font-semibold">{mode.label}</h2>
             <p className="text-xs text-zinc-400">
-              {Math.min(currentIndex + 1, items.length)} of {items.length} remaining
+              {Math.min(currentIndex + 1, items.length)} of {items.length} ({progressPct}%)
             </p>
           </div>
         </div>
@@ -183,6 +185,14 @@ export function SwipeDeck({
           </button>
         </div>
       </header>
+
+      {/* Queue Progress Bar */}
+      <div className="h-1 w-full bg-zinc-900">
+        <div
+          className="h-full bg-indigo-500 transition-all duration-200"
+          style={{ width: `${progressPct}%` }}
+        />
+      </div>
 
       {/* Main Stage */}
       <main className="relative flex flex-1 items-center justify-center overflow-hidden p-6">

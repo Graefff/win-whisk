@@ -70,9 +70,60 @@ export async function moveMonthMedia(
   return invoke('move_month_media', { monthKey, targetDir });
 }
 
+const MAX_CONCURRENT_THUMBS = 4;
+let activeThumbs = 0;
+const thumbQueue: Array<() => void> = [];
+
+function acquireThumbSlot(): Promise<void> {
+  if (activeThumbs < MAX_CONCURRENT_THUMBS) {
+    activeThumbs += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    thumbQueue.push(() => {
+      activeThumbs += 1;
+      resolve();
+    });
+  });
+}
+
+function releaseThumbSlot(): void {
+  activeThumbs = Math.max(0, activeThumbs - 1);
+  const next = thumbQueue.shift();
+  if (next) next();
+}
+
 export async function getThumbnailUrl(filePath: string): Promise<string> {
-  const thumbPath = await invoke<string>('get_thumbnail', { filePath });
-  return convertFileSrc(thumbPath);
+  await acquireThumbSlot();
+  try {
+    const thumbPath = await invoke<string>('get_thumbnail', { filePath });
+    return convertFileSrc(thumbPath);
+  } finally {
+    releaseThumbSlot();
+  }
+}
+
+const MAX_CONCURRENT_VIDEO_PREVIEWS = 2;
+let activeVideoPreviews = 0;
+const videoPreviewQueue: Array<() => void> = [];
+
+export function acquireVideoPreviewSlot(): Promise<void> {
+  if (activeVideoPreviews < MAX_CONCURRENT_VIDEO_PREVIEWS) {
+    activeVideoPreviews += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    videoPreviewQueue.push(() => {
+      activeVideoPreviews += 1;
+      resolve();
+    });
+  });
+}
+
+export function releaseVideoPreviewSlot(): void {
+  activeVideoPreviews = Math.max(0, activeVideoPreviews - 1);
+  const next = videoPreviewQueue.shift();
+  if (next) next();
 }
 
 export function getMediaUrl(filePath: string): string {

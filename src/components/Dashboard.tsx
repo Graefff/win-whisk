@@ -9,8 +9,18 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useState } from 'react';
+import type { AppUpdater } from '../hooks/useAppUpdater';
 import { formatBytes } from '../lib/api';
-import type { FolderSummary, MonthBucket, QueueMode } from '../types/media';
+import type {
+  FolderSummary,
+  MonthBucket,
+  MoveProgress,
+  QueueMode,
+  ScanProgress,
+} from '../types/media';
+import { AppInfoModal } from './AppInfoModal';
+import { AppLogoMenu } from './AppLogoMenu';
 import { UpdateBanner } from './UpdateBanner';
 
 interface DashboardProps {
@@ -19,7 +29,10 @@ interface DashboardProps {
   stagedCount: number;
   stagedBytes: number;
   scanning: boolean;
+  scanProgress: ScanProgress | null;
   movingMonth: string | null;
+  moveProgress: MoveProgress | null;
+  updater: AppUpdater;
   onAddFolder: () => void;
   onRescanFolder: (path: string) => void;
   onRemoveFolder: (id: number) => void;
@@ -34,7 +47,10 @@ export function Dashboard({
   stagedCount,
   stagedBytes,
   scanning,
+  scanProgress,
   movingMonth,
+  moveProgress,
+  updater,
   onAddFolder,
   onRescanFolder,
   onRemoveFolder,
@@ -42,6 +58,7 @@ export function Dashboard({
   onStartQueue,
   onOpenReview,
 }: DashboardProps) {
+  const [infoTab, setInfoTab] = useState<'changelog' | 'roadmap' | null>(null);
   const totalItems = months.reduce((acc, m) => acc + m.totalItems, 0);
   const reviewedItems = months.reduce((acc, m) => acc + m.reviewedItems, 0);
   const totalBytes = months.reduce((acc, m) => acc + m.totalBytes, 0);
@@ -50,21 +67,16 @@ export function Dashboard({
     <div className="flex h-screen flex-col bg-zinc-950 text-zinc-100">
       {/* Top Bar */}
       <header className="flex items-center justify-between border-b border-zinc-800/80 px-6 py-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-400 ring-1 ring-indigo-500/30">
-            <HardDrive className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-lg font-semibold tracking-tight">win-defenestrate</h1>
-            <p className="text-xs text-zinc-400">
-              {totalItems.toLocaleString()} items indexed ({formatBytes(totalBytes)}) ·{' '}
-              {reviewedItems.toLocaleString()} reviewed
-            </p>
-          </div>
-        </div>
+        <AppLogoMenu
+          totalItems={totalItems}
+          totalBytes={totalBytes}
+          reviewedItems={reviewedItems}
+          updater={updater}
+          onOpenInfo={setInfoTab}
+        />
 
         <div className="flex items-center gap-3">
-          <UpdateBanner />
+          <UpdateBanner updater={updater} />
           <button
             type="button"
             onClick={() =>
@@ -98,7 +110,11 @@ export function Dashboard({
             className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500 disabled:opacity-50"
           >
             <FolderPlus className="h-4 w-4" />
-            {scanning ? 'Scanning...' : 'Add Folder'}
+            {scanning
+              ? scanProgress && scanProgress.filesFound > 0
+                ? `Scanning (${scanProgress.filesFound.toLocaleString()})...`
+                : 'Scanning...'
+              : 'Add Folder'}
           </button>
         </div>
       </header>
@@ -208,6 +224,33 @@ export function Dashboard({
                             style={{ width: `${pct}%` }}
                           />
                         </div>
+
+                        {isMoving && moveProgress && (
+                          <div className="mt-3 rounded-lg border border-indigo-500/30 bg-indigo-500/10 p-2">
+                            <div className="flex items-center justify-between text-[11px] text-indigo-300">
+                              <span className="truncate pr-2">
+                                Moving {moveProgress.fileName}
+                              </span>
+                              <span className="shrink-0 font-mono">
+                                {moveProgress.current}/{moveProgress.total} (
+                                {Math.round(
+                                  (moveProgress.current / moveProgress.total) * 100,
+                                )}
+                                %)
+                              </span>
+                            </div>
+                            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                              <div
+                                className="h-full bg-indigo-400 transition-all"
+                                style={{
+                                  width: `${Math.round(
+                                    (moveProgress.current / moveProgress.total) * 100,
+                                  )}%`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        )}
                       </button>
                     </div>
                   );
@@ -247,8 +290,15 @@ export function Dashboard({
                           }
                           className="min-w-0 flex-1 text-left"
                         >
-                          <div className="truncate font-medium text-zinc-100 hover:text-indigo-300">
-                            {f.name}
+                          <div className="flex items-center gap-2">
+                            <span className="truncate font-medium text-zinc-100 hover:text-indigo-300">
+                              {f.name}
+                            </span>
+                            {f.isNetwork && (
+                              <span className="shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
+                                NAS
+                              </span>
+                            )}
                           </div>
                           <div className="truncate text-xs text-zinc-500" title={f.path}>
                             {f.path}
@@ -289,6 +339,15 @@ export function Dashboard({
           </div>
         )}
       </main>
+
+      {infoTab && (
+        <AppInfoModal
+          tab={infoTab}
+          currentVersion={updater.currentVersion}
+          onTabChange={setInfoTab}
+          onClose={() => setInfoTab(null)}
+        />
+      )}
     </div>
   );
 }

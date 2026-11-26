@@ -1,7 +1,9 @@
+import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useState } from 'react';
 import { Dashboard } from './components/Dashboard';
 import { ReviewQueue } from './components/ReviewQueue';
 import { SwipeDeck } from './components/SwipeDeck';
+import { useAppUpdater } from './hooks/useAppUpdater';
 import {
   commitStagedTrash,
   formatApiError,
@@ -21,7 +23,9 @@ import type {
   MediaItem,
   MediaStatus,
   MonthBucket,
+  MoveProgress,
   QueueMode,
+  ScanProgress,
 } from './types/media';
 
 type View =
@@ -30,12 +34,15 @@ type View =
   | { kind: 'review' };
 
 export function App() {
+  const updater = useAppUpdater();
   const [folders, setFolders] = useState<FolderSummary[]>([]);
   const [months, setMonths] = useState<MonthBucket[]>([]);
   const [staged, setStaged] = useState<MediaItem[]>([]);
   const [view, setView] = useState<View>({ kind: 'dashboard' });
   const [scanning, setScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [movingMonth, setMovingMonth] = useState<string | null>(null);
+  const [moveProgress, setMoveProgress] = useState<MoveProgress | null>(null);
   const [committing, setCommitting] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
 
@@ -63,16 +70,17 @@ export function App() {
       setMonths(m);
       setStaged(s);
 
-      // Sequential background re-scan to avoid saturating NAS/SMB shares on startup
-      for (const folder of f) {
+      // Sequential background re-scan for local folders only (skip NAS/SMB shares on startup)
+      const localFolders = f.filter((folder) => !folder.isNetwork);
+      for (const folder of localFolders) {
         if (!active) break;
         try {
           await scanFolder(folder.path);
         } catch {
-          // Ignore unavailable/offline shares on background startup scan
+          // Ignore unavailable folders on background startup scan
         }
       }
-      if (active && f.length > 0) {
+      if (active && localFolders.length > 0) {
         await refreshData();
       }
     };
@@ -87,36 +95,37 @@ export function App() {
     window.setTimeout(() => setBanner(null), 5000);
   };
 
-  const handleAddFolder = async () => {
-    const path = await pickFolder();
-    if (!path) return;
+  const runScanWithProgress = async (path: string, prefix: string) => {
     setScanning(true);
+    setScanProgress({ folderPath: path, filesFound: 0 });
+    const unlisten = await listen<ScanProgress>('scan-progress', (event) => {
+      if (event.payload.folderPath === path) {
+        setScanProgress(event.payload);
+      }
+    });
     try {
       const res = await scanFolder(path);
       await refreshData();
       showBanner(
-        `Scanned ${res.total} items (${res.added} new, ${res.removed} removed).`,
+        `${prefix}: ${res.total} items (${res.added} new, ${res.updated} updated, ${res.removed} removed).`,
       );
     } catch (err) {
-      showBanner(`Scan failed: ${formatApiError(err)}`);
+      showBanner(`${prefix} failed: ${formatApiError(err)}`);
     } finally {
+      unlisten();
       setScanning(false);
+      setScanProgress(null);
     }
   };
 
+  const handleAddFolder = async () => {
+    const path = await pickFolder();
+    if (!path) return;
+    await runScanWithProgress(path, 'Scanned');
+  };
+
   const handleRescanFolder = async (path: string) => {
-    setScanning(true);
-    try {
-      const res = await scanFolder(path);
-      await refreshData();
-      showBanner(
-        `Re-scanned: ${res.total} items (${res.added} new, ${res.removed} removed).`,
-      );
-    } catch (err) {
-      showBanner(`Re-scan failed: ${formatApiError(err)}`);
-    } finally {
-      setScanning(false);
-    }
+    await runScanWithProgress(path, 'Re-scanned');
   };
 
   const handleRemoveFolder = async (folderId: number) => {
@@ -132,6 +141,12 @@ export function App() {
     const targetDir = await pickFolder();
     if (!targetDir) return;
     setMovingMonth(monthKey);
+    setMoveProgress(null);
+    const unlisten = await listen<MoveProgress>('move-progress', (event) => {
+      if (event.payload.monthKey === monthKey) {
+        setMoveProgress(event.payload);
+      }
+    });
     try {
       const res = await moveMonthMedia(monthKey, targetDir);
       await refreshData();
@@ -149,7 +164,9 @@ export function App() {
     } catch (err) {
       showBanner(`Move failed: ${formatApiError(err)}`);
     } finally {
+      unlisten();
       setMovingMonth(null);
+      setMoveProgress(null);
     }
   };
 
@@ -209,6 +226,8 @@ export function App() {
 
   const handleCommitTrash = async () => {
     setCommitting(true);
+    // Allow React to unmount <video> previews and release Windows file handles before trashing
+    await new Promise((resolve) => window.setTimeout(resolve, 60));
     try {
       const res = await commitStagedTrash();
       await refreshData();
@@ -255,7 +274,10 @@ export function App() {
           stagedCount={staged.length}
           stagedBytes={stagedBytes}
           scanning={scanning}
+          scanProgress={scanProgress}
           movingMonth={movingMonth}
+          moveProgress={moveProgress}
+          updater={updater}
           onAddFolder={() => void handleAddFolder()}
           onRescanFolder={(p) => void handleRescanFolder(p)}
           onRemoveFolder={(id) => void handleRemoveFolder(id)}

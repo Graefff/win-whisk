@@ -1,6 +1,13 @@
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowLeft, Film, RotateCcw, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { formatBytes, getThumbnailUrl } from '../lib/api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  acquireVideoPreviewSlot,
+  formatBytes,
+  getMediaUrl,
+  getThumbnailUrl,
+  releaseVideoPreviewSlot,
+} from '../lib/api';
 import type { MediaItem } from '../types/media';
 
 interface ReviewQueueProps {
@@ -11,14 +18,33 @@ interface ReviewQueueProps {
   onBack: () => void;
 }
 
+function getColumnCount(width: number): number {
+  if (width >= 1024) return 5;
+  if (width >= 768) return 4;
+  if (width >= 640) return 3;
+  return 2;
+}
+
 function ThumbCard({
   item,
+  committing,
   onRestore,
 }: {
   item: MediaItem;
+  committing: boolean;
   onRestore: (item: MediaItem) => void;
 }) {
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const [videoReadyToLoad, setVideoReadyToLoad] = useState(false);
+  const videoSlotHeldRef = useRef(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const releaseVideoSlotIfHeld = useCallback(() => {
+    if (videoSlotHeldRef.current) {
+      videoSlotHeldRef.current = false;
+      releaseVideoPreviewSlot();
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -30,20 +56,61 @@ function ThumbCard({
         .catch(() => {
           if (active) setThumbUrl(null);
         });
+    } else if (!committing) {
+      acquireVideoPreviewSlot().then(() => {
+        if (!active) {
+          releaseVideoPreviewSlot();
+          return;
+        }
+        videoSlotHeldRef.current = true;
+        setVideoReadyToLoad(true);
+      });
     }
     return () => {
       active = false;
+      releaseVideoSlotIfHeld();
     };
-  }, [item]);
+  }, [item, committing, releaseVideoSlotIfHeld]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    return () => {
+      if (el) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      }
+      releaseVideoSlotIfHeld();
+    };
+  }, [releaseVideoSlotIfHeld]);
 
   return (
     <div className="group relative flex flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900">
-      <div className="relative flex aspect-square items-center justify-center bg-zinc-950">
+      <div className="relative flex aspect-square items-center justify-center overflow-hidden bg-zinc-950">
         {item.mediaType === 'video' ? (
-          <div className="flex flex-col items-center gap-1 text-zinc-400">
-            <Film className="h-8 w-8" />
-            <span className="text-[11px] uppercase">{item.ext}</span>
-          </div>
+          committing || !videoReadyToLoad ? (
+            <div className="flex flex-col items-center gap-1 text-zinc-400">
+              <Film className="h-8 w-8" />
+              <span className="text-[11px] uppercase">{item.ext}</span>
+            </div>
+          ) : (
+            <>
+              <video
+                ref={videoRef}
+                src={`${getMediaUrl(item.path)}#t=0.5`}
+                preload="metadata"
+                muted
+                playsInline
+                onLoadedData={releaseVideoSlotIfHeld}
+                onError={releaseVideoSlotIfHeld}
+                className="h-full w-full object-cover"
+              />
+              <div className="pointer-events-none absolute top-2 left-2 flex items-center gap-1 rounded-md bg-zinc-950/80 px-1.5 py-0.5 text-[10px] font-medium uppercase text-zinc-200 backdrop-blur">
+                <Film className="h-3 w-3" />
+                {item.ext}
+              </div>
+            </>
+          )
         ) : thumbUrl ? (
           <img
             src={thumbUrl}
@@ -83,6 +150,45 @@ export function ReviewQueue({
   onCommitTrash,
   onBack,
 }: ReviewQueueProps) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState(1024);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setContainerWidth(el.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setContainerWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const columns = getColumnCount(containerWidth);
+  const rows = useMemo(() => {
+    const result: MediaItem[][] = [];
+    for (let i = 0; i < items.length; i += columns) {
+      result.push(items.slice(i, i + columns));
+    }
+    return result;
+  }, [items, columns]);
+
+  // Estimate row height based on square card width + 36px footer + 16px row gap
+  const estimatedRowHeight = useMemo(() => {
+    const innerWidth = Math.min(containerWidth - 48, 1152);
+    const cardWidth = Math.max(140, (innerWidth - (columns - 1) * 16) / columns);
+    return Math.round(cardWidth + 52);
+  }, [containerWidth, columns]);
+
+  const rowVirtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => estimatedRowHeight,
+    overscan: 2,
+  });
+
   const totalBytes = items.reduce((sum, i) => sum + i.sizeBytes, 0);
 
   return (
@@ -119,21 +225,41 @@ export function ReviewQueue({
         </button>
       </header>
 
-      <main className="flex-1 overflow-y-auto p-6">
+      <main ref={scrollRef} className="flex-1 overflow-y-auto p-6">
         {items.length === 0 ? (
           <div className="mx-auto mt-24 max-w-md text-center text-zinc-400">
             <Trash2 className="mx-auto mb-3 h-10 w-10 text-zinc-600" />
             <p className="text-sm">No items staged for deletion yet.</p>
           </div>
         ) : (
-          <div className="mx-auto grid max-w-6xl grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-            {items.map((item) => (
-              <ThumbCard
-                key={item.id}
-                item={item}
-                onRestore={(target) => void onRestore(target)}
-              />
-            ))}
+          <div
+            className="relative mx-auto max-w-6xl"
+            style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+          >
+            {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+              const rowItems = rows[virtualRow.index] ?? [];
+              return (
+                <div
+                  key={virtualRow.key}
+                  data-index={virtualRow.index}
+                  ref={rowVirtualizer.measureElement}
+                  className="absolute top-0 left-0 grid w-full gap-4 pb-4"
+                  style={{
+                    transform: `translateY(${virtualRow.start}px)`,
+                    gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                  }}
+                >
+                  {rowItems.map((item) => (
+                    <ThumbCard
+                      key={item.id}
+                      item={item}
+                      committing={committing}
+                      onRestore={(target) => void onRestore(target)}
+                    />
+                  ))}
+                </div>
+              );
+            })}
           </div>
         )}
       </main>

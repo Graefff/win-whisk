@@ -15,6 +15,12 @@ export interface FolderSummary {
   stagedTrashItems: number;
   totalBytes: number;
   lastScannedAt: number;
+  isNetwork: boolean;
+}
+
+export interface ScanProgress {
+  folderPath: string;
+  filesFound: number;
 }
 
 export interface MonthBucket {
@@ -58,4 +64,11 @@ export interface MoveResult {
   movedBytes: number;
   skippedPaths: string[];
   failedPaths: string[];
+}
+
+export interface MoveProgress {
+  monthKey: string;
+  current: number;
+  total: number;
+  fileName: string;
 }

@@ -1,8 +1,9 @@
 use crate::error::{AppError, AppResult};
+use crate::path_guard::is_network_path;
 use jiff::{civil, tz::TimeZone, Timestamp};
 use rusqlite::{params, Connection, Result};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub struct AppState {
@@ -21,6 +22,7 @@ pub struct FolderSummary {
     pub staged_trash_items: i64,
     pub total_bytes: i64,
     pub last_scanned_at: i64,
+    pub is_network: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -118,15 +120,18 @@ pub fn get_folders(conn: &Connection) -> Result<Vec<FolderSummary>> {
     )?;
 
     let rows = stmt.query_map([], |row| {
+        let path: String = row.get(1)?;
+        let is_network = is_network_path(Path::new(&path));
         Ok(FolderSummary {
             id: row.get(0)?,
-            path: row.get(1)?,
+            path,
             name: row.get(2)?,
             total_items: row.get(3)?,
             reviewed_items: row.get(4)?,
             staged_trash_items: row.get(5)?,
             total_bytes: row.get(6)?,
             last_scanned_at: row.get(7)?,
+            is_network,
         })
     })?;
 

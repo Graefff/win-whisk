@@ -59,6 +59,18 @@ pub fn is_protected_windows_path(path: &Path) -> bool {
     PROTECTED_TOP_DIRS.contains(&non_prefix[0].as_str())
 }
 
+pub fn is_network_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    if raw.starts_with("\\\\") {
+        return true;
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        let s = canon.to_string_lossy();
+        return s.starts_with("\\\\?\\UNC\\") || s.starts_with("\\\\");
+    }
+    false
+}
+
 /// Case-insensitive path prefix check on Windows without SQL LIKE wildcards.
 pub fn path_is_within_folder(target: &Path, folder: &Path) -> bool {
     let t_comps: Vec<String> = target

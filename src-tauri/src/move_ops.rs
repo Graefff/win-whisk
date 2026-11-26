@@ -15,6 +15,15 @@ pub struct MoveResult {
     pub failed_paths: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveProgress {
+    pub month_key: String,
+    pub current: usize,
+    pub total: usize,
+    pub file_name: String,
+}
+
 fn move_preserving_metadata(src: &Path, dst: &Path) -> Result<(), String> {
     if dst.exists() {
         return Err("Destination already exists".into());
@@ -78,11 +87,15 @@ fn move_preserving_metadata(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// Moves all active (`unreviewed` and `kept`) media items for `month_key` into `target_dir`,
 /// keeping filenames and file metadata intact, without holding the SQLite mutex during I/O.
-pub fn move_month_media(
+pub fn move_month_media_with_progress<F>(
     conn_arc: &Arc<Mutex<Connection>>,
     month_key: &str,
     target_dir: &str,
-) -> AppResult<MoveResult> {
+    on_progress: F,
+) -> AppResult<MoveResult>
+where
+    F: Fn(MoveProgress),
+{
     if month_key.trim().is_empty() {
         return Err(AppError::InvalidInput("Month key cannot be empty".into()));
     }
@@ -112,12 +125,20 @@ pub fn move_month_media(
         });
     }
 
+    let total = items.len();
     let mut moved: Vec<(i64, String, i64)> = Vec::new();
     let mut skipped_paths = Vec::new();
     let mut failed_paths = Vec::new();
     let mut moved_bytes = 0i64;
 
-    for (id, src_str, file_name, size_bytes) in items {
+    for (idx, (id, src_str, file_name, size_bytes)) in items.into_iter().enumerate() {
+        on_progress(MoveProgress {
+            month_key: month_key.to_string(),
+            current: idx + 1,
+            total,
+            file_name: file_name.clone(),
+        });
+
         let src = Path::new(&src_str);
         if !src.exists() {
             failed_paths.push(src_str);
@@ -179,6 +200,15 @@ pub fn move_month_media(
         skipped_paths,
         failed_paths,
     })
+}
+
+#[cfg(test)]
+pub fn move_month_media(
+    conn_arc: &Arc<Mutex<Connection>>,
+    month_key: &str,
+    target_dir: &str,
+) -> AppResult<MoveResult> {
+    move_month_media_with_progress(conn_arc, month_key, target_dir, |_| {})
 }
 
 #[cfg(test)]

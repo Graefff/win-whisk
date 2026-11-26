@@ -12,7 +12,7 @@ use move_ops::MoveResult;
 use scanner::ScanResult;
 use std::fs;
 use std::sync::{Arc, Mutex};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use trash_ops::TrashResult;
 
 fn lock_conn<'a>(
@@ -36,12 +36,15 @@ fn get_month_buckets(state: State<'_, AppState>) -> AppResult<Vec<MonthBucket>> 
 
 #[tauri::command]
 async fn scan_folder(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     folder_path: String,
 ) -> AppResult<ScanResult> {
     let conn_arc = Arc::clone(&state.conn);
     tauri::async_runtime::spawn_blocking(move || {
-        let collected = scanner::collect_folder_entries(&folder_path)?;
+        let collected = scanner::collect_folder_entries_with_progress(&folder_path, |progress| {
+            let _ = app.emit("scan-progress", progress);
+        })?;
         let mut conn = lock_conn(&conn_arc)?;
         scanner::save_collected_scan(&mut conn, &folder_path, collected)
     })
@@ -99,13 +102,16 @@ async fn commit_staged_trash(state: State<'_, AppState>) -> AppResult<TrashResul
 
 #[tauri::command]
 async fn move_month_media(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     month_key: String,
     target_dir: String,
 ) -> AppResult<MoveResult> {
     let conn_arc = Arc::clone(&state.conn);
     tauri::async_runtime::spawn_blocking(move || {
-        move_ops::move_month_media(&conn_arc, &month_key, &target_dir)
+        move_ops::move_month_media_with_progress(&conn_arc, &month_key, &target_dir, |progress| {
+            let _ = app.emit("move-progress", progress);
+        })
     })
     .await
     .map_err(|_| AppError::OperationFailed("Background move task failed".into()))?

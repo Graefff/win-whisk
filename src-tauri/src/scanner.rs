@@ -1,12 +1,12 @@
 use crate::db::timestamp_to_month_key;
 use crate::error::AppResult;
-use crate::path_guard::{is_supported_media_ext, validate_user_directory};
+use crate::path_guard::{is_network_path, is_supported_media_ext, validate_user_directory};
 use exif::{In, Reader, Tag};
 use jiff::{civil::DateTime as CivilDateTime, tz::TimeZone, Timestamp};
 use jwalk::WalkDir;
 use rusqlite::{params, Connection};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
@@ -20,6 +20,13 @@ pub struct ScanResult {
     pub updated: usize,
     pub removed: usize,
     pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgress {
+    pub folder_path: String,
+    pub files_found: usize,
 }
 
 fn classify_extension(ext: &str) -> Option<&'static str> {
@@ -71,20 +78,14 @@ pub struct CollectedScan {
     pub seen_paths: HashSet<String>,
 }
 
-fn is_network_path(path: &Path) -> bool {
-    let raw = path.to_string_lossy();
-    if raw.starts_with("\\\\") {
-        return true;
-    }
-    if let Ok(canon) = std::fs::canonicalize(path) {
-        let s = canon.to_string_lossy();
-        return s.starts_with("\\\\?\\UNC\\") || s.starts_with("\\\\");
-    }
-    false
-}
-
-/// Walks the filesystem without holding any database lock.
-pub fn collect_folder_entries(folder_path: &str) -> AppResult<CollectedScan> {
+/// Walks the filesystem without holding any database lock, emitting periodic progress.
+pub fn collect_folder_entries_with_progress<F>(
+    folder_path: &str,
+    on_progress: F,
+) -> AppResult<CollectedScan>
+where
+    F: Fn(ScanProgress),
+{
     let path_obj = validate_user_directory(folder_path)?;
 
     let now = Timestamp::now().as_second();
@@ -157,13 +158,30 @@ pub fn collect_folder_entries(folder_path: &str) -> AppResult<CollectedScan> {
             captured_at,
             month_key,
         });
+
+        if entries.len().is_multiple_of(100) {
+            on_progress(ScanProgress {
+                folder_path: folder_path.to_string(),
+                files_found: entries.len(),
+            });
+        }
     }
+
+    on_progress(ScanProgress {
+        folder_path: folder_path.to_string(),
+        files_found: entries.len(),
+    });
 
     Ok(CollectedScan {
         folder_name,
         entries,
         seen_paths,
     })
+}
+
+#[cfg(test)]
+pub fn collect_folder_entries(folder_path: &str) -> AppResult<CollectedScan> {
+    collect_folder_entries_with_progress(folder_path, |_| {})
 }
 
 pub fn save_collected_scan(
@@ -190,15 +208,18 @@ pub fn save_collected_scan(
         ..
     } = collected;
 
-    let existing_paths: Vec<(i64, String)> = {
+    let existing_map: HashMap<String, (i64, i64, i64)> = {
         let mut stmt = conn.prepare(
-            "SELECT id, path FROM media_items WHERE folder_id = ?1 AND status != 'trashed'",
+            "SELECT id, path, size_bytes, captured_at FROM media_items WHERE folder_id = ?1 AND status != 'trashed'",
         )?;
-        let rows = stmt.query_map(params![folder_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
+        let rows = stmt.query_map(params![folder_id], |row| {
+            Ok((
+                row.get::<_, String>(1)?,
+                (row.get::<_, i64>(0)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?),
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
     };
-
-    let existing_set: HashSet<String> = existing_paths.iter().map(|(_, p)| p.clone()).collect();
 
     let tx = conn.transaction()?;
     let mut added = 0usize;
@@ -217,7 +238,10 @@ pub fn save_collected_scan(
         )?;
 
         for item in &entries {
-            if existing_set.contains(&item.path) {
+            if let Some(&(_, prev_size, prev_ts)) = existing_map.get(&item.path) {
+                if prev_size == item.size_bytes && prev_ts == item.captured_at {
+                    continue;
+                }
                 updated += 1;
             } else {
                 added += 1;
@@ -237,7 +261,7 @@ pub fn save_collected_scan(
 
     {
         let mut del_stmt = tx.prepare("DELETE FROM media_items WHERE id = ?1")?;
-        for (id, path) in existing_paths {
+        for (path, (id, _, _)) in existing_map {
             if !seen_paths.contains(&path) {
                 del_stmt.execute(params![id])?;
                 removed += 1;
@@ -287,7 +311,7 @@ mod tests {
         let c2 = collect_folder_entries(&dir_str).unwrap();
         let r2 = save_collected_scan(&mut conn, &dir_str, c2).unwrap();
         assert_eq!(r2.added, 1);
-        assert_eq!(r2.updated, 1);
+        assert_eq!(r2.updated, 0);
 
         let kept_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM media_items WHERE status = 'kept'", [], |r| r.get(0))
