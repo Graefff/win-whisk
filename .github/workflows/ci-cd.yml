@@ -171,7 +171,6 @@ jobs:
 
           New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
 
-          Copy-Item "$releaseDir/win-whisk.exe" "$outDir/win-whisk.exe" -Force
           Copy-Item "$releaseDir/win-whisk.exe" "$portableDir/win-whisk.exe" -Force
           New-Item -ItemType File -Path "$portableDir/.portable" -Force | Out-Null
           Set-Content -Path "$portableDir/README.txt" -Value "win-whisk Portable (x64)`r`nDouble-click win-whisk.exe to run.`r`nBecause .portable is present in this folder, your database and thumbnail cache are stored locally in .\data\ instead of AppData."

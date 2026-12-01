@@ -65,14 +65,8 @@ async fn scan_folder(
 
 #[tauri::command]
 fn remove_folder(state: State<'_, AppState>, folder_id: i64) -> AppResult<()> {
-    let media_keys = {
-        let conn = lock_conn(&state.conn)?;
-        let keys = db::get_folder_media_keys(&conn, folder_id)?;
-        db::remove_folder(&conn, folder_id)?;
-        keys
-    };
-    media::prune_cached_thumbnails(&media_keys, &state.cache_dir);
-    Ok(())
+    let conn = lock_conn(&state.conn)?;
+    Ok(db::remove_folder(&conn, folder_id)?)
 }
 
 #[tauri::command]

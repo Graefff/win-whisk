@@ -271,13 +271,6 @@ pub fn set_item_status(conn: &Connection, item_id: i64, status: &str) -> AppResu
     Ok(())
 }
 
-pub fn get_folder_media_keys(conn: &Connection, folder_id: i64) -> Result<Vec<(String, i64)>> {
-    let mut stmt =
-        conn.prepare("SELECT path, modified_at FROM media_items WHERE folder_id = ?1")?;
-    let rows = stmt.query_map(params![folder_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    rows.collect()
-}
-
 pub fn remove_folder(conn: &Connection, folder_id: i64) -> Result<()> {
     conn.execute("DELETE FROM folders WHERE id = ?1", params![folder_id])?;
     Ok(())
