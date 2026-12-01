@@ -46,7 +46,7 @@ jobs:
       - name: Exclude workspace & Cargo from Windows Defender
         run: |
           try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\Mozilla\sccache" -ErrorAction SilentlyContinue
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\Mozilla\sccache", "$env:LOCALAPPDATA\tauri" -ErrorAction SilentlyContinue
           } catch {
             Write-Host "Defender exclusion skipped"
           }
@@ -97,6 +97,14 @@ jobs:
         with:
           workspaces: "src-tauri -> target"
           cache-on-failure: true
+
+      - name: Cache Tauri NSIS bundler tools
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/tauri
+          key: ${{ runner.os }}-tauri-nsis-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-tauri-nsis-
 
       - name: Security audit (npm)
         run: npm audit --audit-level=high
