@@ -4,7 +4,6 @@ import {
   ChevronDown,
   Compass,
   Download,
-  HardDrive,
   History,
   Loader2,
   RotateCw,
@@ -120,14 +119,31 @@ export function AppLogoMenu({
         className="group relative flex items-center gap-3 rounded-xl px-2 py-1.5 -ml-2 text-left transition hover:bg-zinc-900"
       >
         <div className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-400 ring-1 ring-indigo-500/30 transition group-hover:bg-indigo-500/30">
-          <HardDrive className="h-5 w-5" />
+          <svg
+            viewBox="0 0 64 64"
+            fill="none"
+            className="h-5 w-5"
+            aria-hidden="true"
+          >
+            <path
+              d="M10 23h11M8 32h14M12 41h9"
+              stroke="currentColor"
+              strokeWidth="4.5"
+              strokeLinecap="round"
+            />
+            <g transform="rotate(8 39 32)">
+              <rect x="25" y="14" width="25" height="34" rx="5" fill="currentColor" />
+              <circle cx="33" cy="23.5" r="3" fill="#09090b" />
+              <path d="M28.5 41l6.5-7.5 4.5 5 3-3.5 4 6H28.5z" fill="#09090b" />
+            </g>
+          </svg>
           {hasUpdateBadge && (
             <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-indigo-400 ring-2 ring-zinc-950" />
           )}
         </div>
         <div>
           <div className="flex items-center gap-1.5">
-            <h1 className="text-lg font-semibold tracking-tight">win-defenestrate</h1>
+            <h1 className="text-lg font-semibold tracking-tight">win-whisk</h1>
             <ChevronDown
               className={`h-4 w-4 text-zinc-500 transition-transform ${open ? 'rotate-180 text-zinc-300' : 'group-hover:text-zinc-300'}`}
             />
@@ -145,7 +161,7 @@ export function AppLogoMenu({
           className="absolute left-0 top-full z-40 mt-2 w-72 rounded-xl border border-zinc-800 bg-zinc-900/95 p-1.5 shadow-2xl backdrop-blur"
         >
           <div className="flex items-center justify-between px-3 py-2 text-xs text-zinc-400">
-            <span className="font-medium text-zinc-200">win-defenestrate</span>
+            <span className="font-medium text-zinc-200">win-whisk</span>
             <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
               v{currentVersion}
             </span>

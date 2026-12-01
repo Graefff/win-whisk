@@ -235,8 +235,12 @@ export function App() {
         `Moved ${res.trashedCount} items (${formatBytes(res.freedBytes)}) to Windows Recycle Bin.`,
       );
       if (res.failedPaths.length > 0) {
+        const hasNetworkPath = res.failedPaths.some((p) => p.startsWith('\\\\'));
+        const reason = hasNetworkPath
+          ? 'Windows Recycle Bin does not support network/NAS paths, or files may be open in another app'
+          : 'may be open in another app';
         showBanner(
-          `${res.trashedCount} trashed; ${res.failedPaths.length} files could not be moved (may be open in another app).`,
+          `${res.trashedCount} trashed; ${res.failedPaths.length} files could not be moved (${reason}).`,
         );
       }
       setView({ kind: 'dashboard' });

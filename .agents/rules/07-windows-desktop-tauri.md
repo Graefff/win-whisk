@@ -5,7 +5,7 @@ Diretrizes de arquitetura, performance, segurança e distribuição para aplica�
 ---
 
 ## 1. Convenção de Nomenclatura
-* **Prefixo obrigatório `win-`** para projetos Windows (ex.: `win-defenestrate`), mantendo paridade com `esp32-` (IoT/Firmware) e sufixo `Flare` (Cloudflare).
+* **Prefixo obrigatório `win-`** para projetos Windows (ex.: `win-whisk`), mantendo paridade com `esp32-` (IoT/Firmware) e sufixo `Flare` (Cloudflare).
 
 ## 2. Arquitetura & Threading Não-Bloqueante
 * **Proibição de I/O síncrono na thread de IPC/UI:** Comandos Tauri que realizam varredura de diretórios, geração de thumbnails, leitura de EXIF ou operações em lote **devem** ser `async fn` executados via `tauri::async_runtime::spawn_blocking`.

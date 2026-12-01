@@ -14,15 +14,20 @@ pub struct TrashResult {
 
 /// Moves all staged_trash items to the Windows Recycle Bin without holding
 /// the SQLite mutex during filesystem I/O.
-pub fn commit_staged_trash(conn_arc: &Arc<Mutex<Connection>>) -> AppResult<TrashResult> {
-    let staged: Vec<(i64, String, i64)> = {
+pub fn commit_staged_trash(
+    conn_arc: &Arc<Mutex<Connection>>,
+    cache_dir: &Path,
+) -> AppResult<TrashResult> {
+    let staged: Vec<(i64, String, i64, i64)> = {
         let conn = conn_arc
             .lock()
             .map_err(|_| AppError::OperationFailed("Database lock unavailable".into()))?;
-        let mut stmt = conn
-            .prepare("SELECT id, path, size_bytes FROM media_items WHERE status = 'staged_trash'")?;
-        let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, path, size_bytes, modified_at FROM media_items WHERE status = 'staged_trash'",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
 
@@ -35,12 +40,13 @@ pub fn commit_staged_trash(conn_arc: &Arc<Mutex<Connection>>) -> AppResult<Trash
     }
 
     let mut trashed_ids = Vec::new();
+    let mut trashed_cache_keys = Vec::new();
     let mut freed_bytes = 0i64;
     let mut failed_paths = Vec::new();
 
     let existing_paths: Vec<&Path> = staged
         .iter()
-        .map(|(_, p, _)| Path::new(p.as_str()))
+        .map(|(_, p, _, _)| Path::new(p.as_str()))
         .filter(|p| p.exists())
         .collect();
 
@@ -51,15 +57,17 @@ pub fn commit_staged_trash(conn_arc: &Arc<Mutex<Connection>>) -> AppResult<Trash
     };
 
     if batch_ok {
-        for (id, _, size) in &staged {
+        for (id, path, size, mtime) in &staged {
             trashed_ids.push(*id);
+            trashed_cache_keys.push((path.clone(), *mtime));
             freed_bytes += *size;
         }
     } else {
-        for (id, path, size) in &staged {
+        for (id, path, size, mtime) in &staged {
             let p = Path::new(path.as_str());
             if !p.exists() || trash::delete(p).is_ok() {
                 trashed_ids.push(*id);
+                trashed_cache_keys.push((path.clone(), *mtime));
                 freed_bytes += *size;
             } else {
                 failed_paths.push(path.clone());
@@ -79,6 +87,8 @@ pub fn commit_staged_trash(conn_arc: &Arc<Mutex<Connection>>) -> AppResult<Trash
             }
         }
         tx.commit()?;
+        drop(conn);
+        crate::media::prune_cached_thumbnails(&trashed_cache_keys, cache_dir);
     }
 
     Ok(TrashResult {

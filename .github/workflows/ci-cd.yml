@@ -33,6 +33,9 @@ jobs:
     defaults:
       run:
         shell: pwsh
+    env:
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
 
     steps:
       - name: Checkout repository
@@ -48,15 +51,25 @@ jobs:
             Write-Host "Defender exclusion skipped"
           }
 
+      - name: Cache Gitleaks binary
+        id: cache-gitleaks
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\gitleaks
+          key: ${{ runner.os }}-gitleaks-v1
+
       - name: Secret scan (Gitleaks)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $glDir = "$env:RUNNER_TEMP\gitleaks"
-          New-Item -ItemType Directory -Path $glDir -Force | Out-Null
-          gh release download --repo gitleaks/gitleaks --pattern "*windows_x64.zip" --dir $glDir
-          $zip = Get-ChildItem "$glDir\*windows_x64.zip" | Select-Object -First 1
-          Expand-Archive $zip.FullName -DestinationPath $glDir -Force
+          if (-not (Test-Path "$glDir\gitleaks.exe")) {
+            New-Item -ItemType Directory -Path $glDir -Force | Out-Null
+            gh release download --repo gitleaks/gitleaks --pattern "*windows_x64.zip" --dir $glDir
+            $zip = Get-ChildItem "$glDir\*windows_x64.zip" | Select-Object -First 1
+            Expand-Archive $zip.FullName -DestinationPath $glDir -Force
+            Remove-Item $zip.FullName -Force
+          }
           & "$glDir\gitleaks.exe" detect --source . --no-banner --redact --log-opts="-n 5"
 
       - name: Setup Node.js
@@ -73,10 +86,17 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Configure sccache wrapper
+        run: echo "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+
       - name: Cache Rust dependencies
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> target"
+          cache-on-failure: true
 
       - name: Security audit (npm)
         run: npm audit --audit-level=high
@@ -85,6 +105,14 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
+
+      - name: Cache cargo-audit advisory DB
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/advisory-db
+          key: ${{ runner.os }}-cargo-advisory-db-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-advisory-db-
 
       - name: Security audit (Cargo)
         working-directory: src-tauri
@@ -121,22 +149,26 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx tauri build --bundles nsis
 
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats
+
       - name: Package portable version & SHA-256 checksums
         if: steps.bump.outputs.tag != ''
         run: |
           $releaseDir = "src-tauri/target/release"
           $outDir = "release-artifacts"
-          $portableDir = "$outDir/win-defenestrate-portable-x64"
+          $portableDir = "$outDir/win-whisk-portable-x64"
           $tag = "${{ steps.bump.outputs.tag }}"
 
           New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
 
-          Copy-Item "$releaseDir/win-defenestrate.exe" "$outDir/win-defenestrate.exe" -Force
-          Copy-Item "$releaseDir/win-defenestrate.exe" "$portableDir/win-defenestrate.exe" -Force
+          Copy-Item "$releaseDir/win-whisk.exe" "$outDir/win-whisk.exe" -Force
+          Copy-Item "$releaseDir/win-whisk.exe" "$portableDir/win-whisk.exe" -Force
           New-Item -ItemType File -Path "$portableDir/.portable" -Force | Out-Null
-          Set-Content -Path "$portableDir/README.txt" -Value "win-defenestrate Portable (x64)`r`nDouble-click win-defenestrate.exe to run.`r`nBecause .portable is present in this folder, your database and thumbnail cache are stored locally in .\data\ instead of AppData."
+          Set-Content -Path "$portableDir/README.txt" -Value "win-whisk Portable (x64)`r`nDouble-click win-whisk.exe to run.`r`nBecause .portable is present in this folder, your database and thumbnail cache are stored locally in .\data\ instead of AppData."
 
-          Compress-Archive -Path "$portableDir/*" -DestinationPath "$outDir/win-defenestrate-x64-portable.zip" -Force
+          Compress-Archive -Path "$portableDir/*" -DestinationPath "$outDir/win-whisk-x64-portable.zip" -Force
           Remove-Item $portableDir -Recurse -Force
 
           Get-ChildItem "$releaseDir/bundle/nsis/*-setup.exe*" | Copy-Item -Destination $outDir -Force
@@ -171,7 +203,7 @@ jobs:
         if: steps.bump.outputs.tag != ''
         uses: actions/upload-artifact@v7
         with:
-          name: win-defenestrate-windows-x64
+          name: win-whisk-windows-x64
           path: release-artifacts/*
           retention-days: 14
           if-no-files-found: error

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for win-defenestrate",
+  "description": "Default capabilities for win-whisk",
   "windows": [
     "main"
   ],

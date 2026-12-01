@@ -254,7 +254,7 @@ export function SwipeDeck({
                 style={{ opacity: trashOpacity }}
                 className="pointer-events-none absolute top-6 left-6 z-20 rounded-xl border-2 border-rose-500 bg-rose-950/80 px-4 py-1.5 text-lg font-bold tracking-wider text-rose-300"
               >
-                DEFENESTRATE
+                DELETE
               </motion.div>
 
               <motion.div
@@ -344,7 +344,7 @@ export function SwipeDeck({
             className="flex items-center gap-2 rounded-full border border-rose-500/40 bg-rose-500/15 px-6 py-3 text-sm font-semibold text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-40"
           >
             <Trash2 className="h-4 w-4" />
-            Defenestrate (←)
+            Delete (←)
           </button>
 
           <button

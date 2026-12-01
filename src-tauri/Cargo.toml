@@ -1,5 +1,5 @@
 [package]
-name = "win-defenestrate"
+name = "win-whisk"
 version = "0.5.0"
 description = "Fast, local Sponge-style gallery cleaner for Windows"
 authors = ["Gustavo Souza"]

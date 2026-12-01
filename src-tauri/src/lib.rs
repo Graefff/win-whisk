@@ -45,22 +45,34 @@ async fn scan_folder(
         scanner::load_known_folder_files(&conn, &folder_path)?
     };
     let conn_arc = Arc::clone(&state.conn);
-    tauri::async_runtime::spawn_blocking(move || {
+    let app_handle = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let collected =
             scanner::collect_folder_entries_with_known(&folder_path, &known_files, |progress| {
                 let _ = app.emit("scan-progress", progress);
             })?;
         let mut conn = lock_conn(&conn_arc)?;
-        scanner::save_collected_scan(&mut conn, &folder_path, collected)
+        let res = scanner::save_collected_scan(&mut conn, &folder_path, collected)?;
+        let _ = app_handle
+            .asset_protocol_scope()
+            .allow_directory(std::path::Path::new(&folder_path), true);
+        Ok::<ScanResult, AppError>(res)
     })
     .await
-    .map_err(|_| AppError::OperationFailed("Background scan task failed".into()))?
+    .map_err(|_| AppError::OperationFailed("Background scan task failed".into()))??;
+    Ok(result)
 }
 
 #[tauri::command]
 fn remove_folder(state: State<'_, AppState>, folder_id: i64) -> AppResult<()> {
-    let conn = lock_conn(&state.conn)?;
-    Ok(db::remove_folder(&conn, folder_id)?)
+    let media_keys = {
+        let conn = lock_conn(&state.conn)?;
+        let keys = db::get_folder_media_keys(&conn, folder_id)?;
+        db::remove_folder(&conn, folder_id)?;
+        keys
+    };
+    media::prune_cached_thumbnails(&media_keys, &state.cache_dir);
+    Ok(())
 }
 
 #[tauri::command]
@@ -100,9 +112,12 @@ fn set_item_status(
 #[tauri::command]
 async fn commit_staged_trash(state: State<'_, AppState>) -> AppResult<TrashResult> {
     let conn_arc = Arc::clone(&state.conn);
-    tauri::async_runtime::spawn_blocking(move || trash_ops::commit_staged_trash(&conn_arc))
-        .await
-        .map_err(|_| AppError::OperationFailed("Background trash task failed".into()))?
+    let cache_dir = state.cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        trash_ops::commit_staged_trash(&conn_arc, &cache_dir)
+    })
+    .await
+    .map_err(|_| AppError::OperationFailed("Background trash task failed".into()))?
 }
 
 #[tauri::command]
@@ -125,8 +140,9 @@ async fn move_month_media(
 #[tauri::command]
 async fn get_thumbnail(state: State<'_, AppState>, file_path: String) -> AppResult<String> {
     let cache_dir = state.cache_dir.clone();
+    let limiter = Arc::clone(&state.thumb_limiter);
     tauri::async_runtime::spawn_blocking(move || {
-        media::get_or_create_thumbnail(&file_path, &cache_dir)
+        media::get_or_create_thumbnail_limited(&file_path, &cache_dir, &limiter)
     })
     .await
     .map_err(|_| AppError::OperationFailed("Background thumbnail task failed".into()))?
@@ -162,12 +178,21 @@ pub fn run() {
             let cache_dir = data_dir.join("cache");
             fs::create_dir_all(&cache_dir)?;
 
-            let db_path = data_dir.join("win-defenestrate.db");
+            let db_path = data_dir.join("win-whisk.db");
             let conn = db::init_db(&db_path)?;
+
+            let scope = app.asset_protocol_scope();
+            let _ = scope.allow_directory(&cache_dir, true);
+            if let Ok(folders) = db::get_folders(&conn) {
+                for folder in folders {
+                    let _ = scope.allow_directory(std::path::Path::new(&folder.path), true);
+                }
+            }
 
             app.manage(AppState {
                 conn: Arc::new(Mutex::new(conn)),
                 cache_dir,
+                thumb_limiter: Arc::new(media::ThumbnailSemaphore::new(4)),
             });
 
             Ok(())

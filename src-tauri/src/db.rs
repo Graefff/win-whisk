@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 pub struct AppState {
     pub conn: Arc<Mutex<Connection>>,
     pub cache_dir: PathBuf,
+    pub thumb_limiter: Arc<crate::media::ThumbnailSemaphore>,
 }
 
 #[derive(Debug, Serialize)]
@@ -268,6 +269,13 @@ pub fn set_item_status(conn: &Connection, item_id: i64, status: &str) -> AppResu
         return Err(AppError::NotFound("Media item not found".into()));
     }
     Ok(())
+}
+
+pub fn get_folder_media_keys(conn: &Connection, folder_id: i64) -> Result<Vec<(String, i64)>> {
+    let mut stmt =
+        conn.prepare("SELECT path, modified_at FROM media_items WHERE folder_id = ?1")?;
+    let rows = stmt.query_map(params![folder_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect()
 }
 
 pub fn remove_folder(conn: &Connection, folder_id: i64) -> Result<()> {

@@ -1,4 +1,4 @@
-# win-defenestrate — Roadmap & TODO
+# win-whisk — Roadmap & TODO
 
 ## Completed
 - [x] Core Tauri v2 + React 19 + TypeScript + SQLite (`rusqlite`) architecture
@@ -15,3 +15,4 @@
 - [ ] HEIC/HEIF preview transcoding via Windows Imaging Component (WIC) for systems without HEIF Image Extensions
 - [ ] Optional per-folder / random shuffle cleaning mode
 - [ ] Virtualized grid (`@tanstack/react-virtual`) in `ReviewQueue` for 1,000+ staged items
+- [ ] Create Docker image to run as a rootless container

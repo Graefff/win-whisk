@@ -69,7 +69,7 @@ As diretrizes do agente estão divididas por categoria de responsabilidade técn
 * Sanitização estrita contra XSS em interfaces e portais cativos.
 
 ### 7. [Aplicações Desktop Windows (Tauri v2 + Rust + React)](rules/07-windows-desktop-tauri.md)
-* Convenção de nomenclatura com prefixo `win-` (ex.: `win-defenestrate`).
+* Convenção de nomenclatura com prefixo `win-` (ex.: `win-whisk`).
 * Comandos `async` (`spawn_blocking`) e isolamento de locks SQLite (`Mutex<Connection>` nunca mantido durante I/O).
 * Resiliência em NAS/SMB (detecção de UNC, paralelismo limitado, sem leitura EXIF por arquivo na rede).
 * Exclusão segura via Windows Recycle Bin (`trash`), modo portátil (`.portable` + `.\data\`) e auto-updater assinado.

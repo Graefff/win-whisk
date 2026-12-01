@@ -184,6 +184,7 @@ export function ReviewQueue({
   onCommitTrash,
   onBack,
 }: ReviewQueueProps) {
+  'use no memo';
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(1024);
 
@@ -216,6 +217,7 @@ export function ReviewQueue({
     return Math.round(cardWidth + 52);
   }, [containerWidth, columns]);
 
+  // oxlint-disable-next-line react/incompatible-library
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
