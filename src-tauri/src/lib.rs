@@ -1,4 +1,5 @@
 mod db;
+mod dedupe;
 mod error;
 mod media;
 mod move_ops;
@@ -7,10 +8,12 @@ mod scanner;
 mod trash_ops;
 
 use db::{AppState, FolderSummary, MediaItem, MonthBucket};
+use dedupe::DuplicateScanResult;
 use error::{AppError, AppResult};
 use move_ops::MoveResult;
 use scanner::ScanResult;
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State};
 use trash_ops::TrashResult;
@@ -132,6 +135,52 @@ async fn move_month_media(
 }
 
 #[tauri::command]
+async fn find_duplicates(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<DuplicateScanResult> {
+    let conn_arc = Arc::clone(&state.conn);
+    let cancel = Arc::clone(&state.dedupe_cancel);
+    cancel.store(false, Ordering::Relaxed);
+    tauri::async_runtime::spawn_blocking(move || {
+        dedupe::find_duplicates_with_progress(&conn_arc, &cancel, |progress| {
+            let _ = app.emit("dedupe-progress", progress);
+        })
+    })
+    .await
+    .map_err(|_| AppError::OperationFailed("Background deduplication task failed".into()))?
+}
+
+#[tauri::command]
+async fn find_similar_photos(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    max_distance: u32,
+) -> AppResult<DuplicateScanResult> {
+    let conn_arc = Arc::clone(&state.conn);
+    let cancel = Arc::clone(&state.dedupe_cancel);
+    cancel.store(false, Ordering::Relaxed);
+    tauri::async_runtime::spawn_blocking(move || {
+        dedupe::find_similar_with_progress(&conn_arc, max_distance, &cancel, |progress| {
+            let _ = app.emit("dedupe-progress", progress);
+        })
+    })
+    .await
+    .map_err(|_| AppError::OperationFailed("Background similarity scan failed".into()))?
+}
+
+#[tauri::command]
+fn cancel_dedupe(state: State<'_, AppState>) {
+    state.dedupe_cancel.store(true, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn stage_items_trash(state: State<'_, AppState>, item_ids: Vec<i64>) -> AppResult<usize> {
+    let mut conn = lock_conn(&state.conn)?;
+    db::stage_items_trash(&mut conn, &item_ids)
+}
+
+#[tauri::command]
 async fn get_thumbnail(state: State<'_, AppState>, file_path: String) -> AppResult<String> {
     let cache_dir = state.cache_dir.clone();
     let limiter = Arc::clone(&state.thumb_limiter);
@@ -187,6 +236,7 @@ pub fn run() {
                 conn: Arc::new(Mutex::new(conn)),
                 cache_dir,
                 thumb_limiter: Arc::new(media::ThumbnailSemaphore::new(4)),
+                dedupe_cancel: Arc::new(AtomicBool::new(false)),
             });
 
             Ok(())
@@ -201,6 +251,10 @@ pub fn run() {
             set_item_status,
             commit_staged_trash,
             move_month_media,
+            find_duplicates,
+            find_similar_photos,
+            cancel_dedupe,
+            stage_items_trash,
             get_thumbnail
         ])
         .run(tauri::generate_context!())

@@ -61,7 +61,7 @@ pub fn prune_cached_thumbnails(items: &[(String, i64)], cache_dir: &Path) {
     }
 }
 
-fn apply_exif_orientation(img: DynamicImage, src: &Path) -> DynamicImage {
+pub fn apply_exif_orientation(img: DynamicImage, src: &Path) -> DynamicImage {
     let Ok(file) = File::open(src) else {
         return img;
     };

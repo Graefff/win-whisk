@@ -1,6 +1,7 @@
 import {
   Calendar,
   CheckCircle2,
+  Copy,
   FolderInput,
   FolderOpen,
   FolderPlus,
@@ -38,6 +39,7 @@ interface DashboardProps {
   onRemoveFolder: (id: number) => void;
   onMoveMonth: (monthKey: string, label: string) => void;
   onStartQueue: (mode: QueueMode) => void;
+  onOpenDuplicates: () => void;
   onOpenReview: () => void;
 }
 
@@ -56,6 +58,7 @@ export function Dashboard({
   onRemoveFolder,
   onMoveMonth,
   onStartQueue,
+  onOpenDuplicates,
   onOpenReview,
 }: DashboardProps) {
   const [infoTab, setInfoTab] = useState<'changelog' | 'roadmap' | null>(null);
@@ -87,6 +90,16 @@ export function Dashboard({
           >
             <HardDrive className="h-4 w-4 text-amber-400" />
             Largest First
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenDuplicates}
+            disabled={totalItems < 2}
+            className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-sm font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-40"
+          >
+            <Copy className="h-4 w-4 text-indigo-400" />
+            Duplicates
           </button>
 
           <button

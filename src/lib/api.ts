@@ -1,6 +1,7 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import type {
+  DuplicateScanResult,
   FolderSummary,
   MediaItem,
   MediaStatus,
@@ -68,6 +69,24 @@ export async function moveMonthMedia(
   targetDir: string,
 ): Promise<MoveResult> {
   return invoke('move_month_media', { monthKey, targetDir });
+}
+
+export async function findDuplicates(): Promise<DuplicateScanResult> {
+  return invoke('find_duplicates');
+}
+
+export async function findSimilarPhotos(
+  maxDistance: number,
+): Promise<DuplicateScanResult> {
+  return invoke('find_similar_photos', { maxDistance });
+}
+
+export async function cancelDedupe(): Promise<void> {
+  return invoke('cancel_dedupe');
+}
+
+export async function stageItemsTrash(itemIds: number[]): Promise<number> {
+  return invoke('stage_items_trash', { itemIds });
 }
 
 const MAX_CONCURRENT_THUMBS = 4;

@@ -72,3 +72,23 @@ export interface MoveProgress {
   total: number;
   fileName: string;
 }
+
+export interface DedupeProgress {
+  checked: number;
+  total: number;
+  groupsFound: number;
+}
+
+export interface DuplicateGroup {
+  hash: string;
+  sizeBytes: number;
+  reclaimableBytes: number;
+  items: MediaItem[];
+}
+
+export interface DuplicateScanResult {
+  groups: DuplicateGroup[];
+  totalDuplicateFiles: number;
+  totalReclaimableBytes: number;
+  candidatesHashed: number;
+}

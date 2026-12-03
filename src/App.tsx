@@ -1,6 +1,7 @@
 import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useState } from 'react';
 import { Dashboard } from './components/Dashboard';
+import { DuplicatesView } from './components/DuplicatesView';
 import { ReviewQueue } from './components/ReviewQueue';
 import { SwipeDeck } from './components/SwipeDeck';
 import { useAppUpdater } from './hooks/useAppUpdater';
@@ -31,6 +32,7 @@ import type {
 type View =
   | { kind: 'dashboard' }
   | { kind: 'swipe'; mode: QueueMode; items: MediaItem[] }
+  | { kind: 'duplicates' }
   | { kind: 'review' };
 
 export function App() {
@@ -261,6 +263,10 @@ export function App() {
     void refreshData();
   };
 
+  const openDuplicates = () => {
+    setView({ kind: 'duplicates' });
+  };
+
   const stagedBytes = staged.reduce((sum, i) => sum + i.sizeBytes, 0);
 
   return (
@@ -287,7 +293,21 @@ export function App() {
           onRemoveFolder={(id) => void handleRemoveFolder(id)}
           onMoveMonth={(k, l) => void handleMoveMonth(k, l)}
           onStartQueue={(m) => void handleStartQueue(m)}
+          onOpenDuplicates={openDuplicates}
           onOpenReview={openReview}
+        />
+      )}
+
+      {view.kind === 'duplicates' && (
+        <DuplicatesView
+          folders={folders}
+          onStaged={async (count) => {
+            await refreshData();
+            showBanner(`Staged ${count} duplicate files for Review Queue.`);
+          }}
+          onOpenReview={openReview}
+          onBack={openDashboard}
+          onNotify={showBanner}
         />
       )}
 

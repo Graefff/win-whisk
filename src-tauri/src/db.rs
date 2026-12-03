@@ -4,12 +4,13 @@ use jiff::{civil, tz::TimeZone, Timestamp};
 use rusqlite::{params, Connection, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 
 pub struct AppState {
     pub conn: Arc<Mutex<Connection>>,
     pub cache_dir: PathBuf,
     pub thumb_limiter: Arc<crate::media::ThumbnailSemaphore>,
+    pub dedupe_cancel: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,6 +85,15 @@ pub fn init_db(db_path: &PathBuf) -> Result<Connection> {
         CREATE INDEX IF NOT EXISTS idx_media_month ON media_items(month_key, status);
         CREATE INDEX IF NOT EXISTS idx_media_folder ON media_items(folder_id, status);
         CREATE INDEX IF NOT EXISTS idx_media_size ON media_items(size_bytes DESC);
+
+        CREATE TABLE IF NOT EXISTS file_hashes (
+            item_id INTEGER PRIMARY KEY,
+            size_bytes INTEGER NOT NULL,
+            mtime INTEGER NOT NULL DEFAULT 0,
+            sha256 TEXT,
+            dhash INTEGER,
+            FOREIGN KEY(item_id) REFERENCES media_items(id) ON DELETE CASCADE
+        );
         ",
     )?;
     Ok(conn)
@@ -170,7 +180,7 @@ pub fn get_month_buckets(conn: &Connection) -> Result<Vec<MonthBucket>> {
     rows.collect()
 }
 
-fn map_media_item(row: &rusqlite::Row<'_>) -> Result<MediaItem> {
+pub fn map_media_item(row: &rusqlite::Row<'_>) -> Result<MediaItem> {
     Ok(MediaItem {
         id: row.get(0)?,
         folder_id: row.get(1)?,
@@ -269,6 +279,24 @@ pub fn set_item_status(conn: &Connection, item_id: i64, status: &str) -> AppResu
         return Err(AppError::NotFound("Media item not found".into()));
     }
     Ok(())
+}
+
+pub fn stage_items_trash(conn: &mut Connection, item_ids: &[i64]) -> AppResult<usize> {
+    if item_ids.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.transaction()?;
+    let mut staged = 0usize;
+    {
+        let mut stmt = tx.prepare(
+            "UPDATE media_items SET status = 'staged_trash' WHERE id = ?1 AND status != 'trashed'",
+        )?;
+        for id in item_ids {
+            staged += stmt.execute(params![id])?;
+        }
+    }
+    tx.commit()?;
+    Ok(staged)
 }
 
 pub fn remove_folder(conn: &Connection, folder_id: i64) -> Result<()> {
