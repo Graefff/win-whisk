@@ -1,5 +1,12 @@
-import { Check, X } from 'lucide-react';
-import { formatBytes, formatDate, getMediaUrl } from '../lib/api';
+import { Check, Loader2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  formatBytes,
+  formatDate,
+  getMediaUrl,
+  getPreviewUrl,
+  isTranscodedImageExt,
+} from '../lib/api';
 import type { MediaItem } from '../types/media';
 
 interface CompareModalProps {
@@ -19,6 +26,27 @@ function PreviewPane({
   label: string;
   onKeep: () => void;
 }) {
+  const needsTranscode =
+    item.mediaType === 'image' && isTranscodedImageExt(item.ext);
+  const [transcodedUrl, setTranscodedUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!needsTranscode) return;
+    let active = true;
+    getPreviewUrl(item.path, item.ext)
+      .then((url) => {
+        if (active) setTranscodedUrl(url);
+      })
+      .catch(() => {
+        if (active) setTranscodedUrl(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [needsTranscode, item.path, item.ext]);
+
+  const imgSrc = needsTranscode ? transcodedUrl : getMediaUrl(item.path);
+
   return (
     <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
       <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2 text-xs">
@@ -30,11 +58,15 @@ function PreviewPane({
 
       <div className="flex h-80 items-center justify-center bg-black/50 p-2">
         {item.mediaType === 'image' ? (
-          <img
-            src={getMediaUrl(item.path)}
-            alt={item.fileName}
-            className="max-h-full max-w-full object-contain"
-          />
+          imgSrc ? (
+            <img
+              src={imgSrc}
+              alt={item.fileName}
+              className="max-h-full max-w-full object-contain"
+            />
+          ) : (
+            <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
+          )
         ) : (
           <video
             src={getMediaUrl(item.path)}

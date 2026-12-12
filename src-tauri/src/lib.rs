@@ -7,8 +7,8 @@ mod path_guard;
 mod scanner;
 mod trash_ops;
 
-use db::{AppState, FolderSummary, MediaItem, MonthBucket};
-use dedupe::DuplicateScanResult;
+use db::{AppState, FolderSummary, MediaItem, MonthBucket, QueueBucket};
+use dedupe::{DedupeFilter, DuplicateScanResult};
 use error::{AppError, AppResult};
 use move_ops::MoveResult;
 use scanner::ScanResult;
@@ -73,19 +73,39 @@ fn remove_folder(state: State<'_, AppState>, folder_id: i64) -> AppResult<()> {
 }
 
 #[tauri::command]
+fn get_queue_buckets(
+    state: State<'_, AppState>,
+    group_by: String,
+    sort_by: Option<String>,
+    media_filter: Option<String>,
+) -> AppResult<Vec<QueueBucket>> {
+    let conn = lock_conn(&state.conn)?;
+    db::get_queue_buckets(
+        &conn,
+        &group_by,
+        sort_by.as_deref().unwrap_or("newest"),
+        media_filter.as_deref().unwrap_or("all"),
+    )
+}
+
+#[tauri::command]
 fn get_queue(
     state: State<'_, AppState>,
     mode: String,
-    month_key: Option<String>,
+    bucket_key: Option<String>,
     folder_id: Option<i64>,
+    sort_by: Option<String>,
+    media_filter: Option<String>,
     include_reviewed: bool,
 ) -> AppResult<Vec<MediaItem>> {
     let conn = lock_conn(&state.conn)?;
     db::get_queue(
         &conn,
         &mode,
-        month_key.as_deref(),
+        bucket_key.as_deref(),
         folder_id,
+        sort_by.as_deref().unwrap_or("newest"),
+        media_filter.as_deref().unwrap_or("all"),
         include_reviewed,
     )
 }
@@ -138,12 +158,20 @@ async fn move_month_media(
 async fn find_duplicates(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    folder_id: Option<i64>,
+    media_filter: Option<String>,
+    search_query: Option<String>,
 ) -> AppResult<DuplicateScanResult> {
     let conn_arc = Arc::clone(&state.conn);
     let cancel = Arc::clone(&state.dedupe_cancel);
     cancel.store(false, Ordering::Relaxed);
+    let filter = DedupeFilter {
+        folder_id,
+        media_filter: media_filter.unwrap_or_else(|| "all".into()),
+        search_query: search_query.unwrap_or_default(),
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        dedupe::find_duplicates_with_progress(&conn_arc, &cancel, |progress| {
+        dedupe::find_duplicates_with_progress(&conn_arc, &filter, &cancel, |progress| {
             let _ = app.emit("dedupe-progress", progress);
         })
     })
@@ -156,14 +184,28 @@ async fn find_similar_photos(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     max_distance: u32,
+    folder_id: Option<i64>,
+    media_filter: Option<String>,
+    search_query: Option<String>,
 ) -> AppResult<DuplicateScanResult> {
     let conn_arc = Arc::clone(&state.conn);
     let cancel = Arc::clone(&state.dedupe_cancel);
     cancel.store(false, Ordering::Relaxed);
+    let filter = DedupeFilter {
+        folder_id,
+        media_filter: media_filter.unwrap_or_else(|| "all".into()),
+        search_query: search_query.unwrap_or_default(),
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        dedupe::find_similar_with_progress(&conn_arc, max_distance, &cancel, |progress| {
-            let _ = app.emit("dedupe-progress", progress);
-        })
+        dedupe::find_similar_with_progress(
+            &conn_arc,
+            max_distance,
+            &filter,
+            &cancel,
+            |progress| {
+                let _ = app.emit("dedupe-progress", progress);
+            },
+        )
     })
     .await
     .map_err(|_| AppError::OperationFailed("Background similarity scan failed".into()))?
@@ -172,6 +214,23 @@ async fn find_similar_photos(
 #[tauri::command]
 fn cancel_dedupe(state: State<'_, AppState>) {
     state.dedupe_cancel.store(true, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn reveal_in_explorer(file_path: String) -> AppResult<()> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidPath("File path cannot be empty".into()));
+    }
+    let path = std::path::Path::new(trimmed);
+    if !path.exists() || path_guard::is_protected_windows_path(path) {
+        return Err(AppError::NotFound("File not found".into()));
+    }
+    std::process::Command::new("explorer.exe")
+        .arg(format!("/select,{}", path.display()))
+        .spawn()
+        .map_err(|_| AppError::OperationFailed("Failed to launch Windows Explorer".into()))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -189,6 +248,17 @@ async fn get_thumbnail(state: State<'_, AppState>, file_path: String) -> AppResu
     })
     .await
     .map_err(|_| AppError::OperationFailed("Background thumbnail task failed".into()))?
+}
+
+#[tauri::command]
+async fn get_media_preview(state: State<'_, AppState>, file_path: String) -> AppResult<String> {
+    let cache_dir = state.cache_dir.clone();
+    let limiter = Arc::clone(&state.thumb_limiter);
+    tauri::async_runtime::spawn_blocking(move || {
+        media::get_or_create_preview(&file_path, &cache_dir, &limiter)
+    })
+    .await
+    .map_err(|_| AppError::OperationFailed("Background preview task failed".into()))?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -244,6 +314,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_folders,
             get_month_buckets,
+            get_queue_buckets,
             scan_folder,
             remove_folder,
             get_queue,
@@ -254,8 +325,10 @@ pub fn run() {
             find_duplicates,
             find_similar_photos,
             cancel_dedupe,
+            reveal_in_explorer,
             stage_items_trash,
-            get_thumbnail
+            get_thumbnail,
+            get_media_preview
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

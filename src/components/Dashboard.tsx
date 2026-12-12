@@ -1,32 +1,31 @@
-import {
-  Calendar,
-  CheckCircle2,
-  Copy,
-  FolderInput,
-  FolderOpen,
-  FolderPlus,
-  HardDrive,
-  RefreshCw,
-  Trash2,
-  X,
-} from 'lucide-react';
+import { Copy, FolderPlus, HardDrive, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { AppUpdater } from '../hooks/useAppUpdater';
 import { formatBytes } from '../lib/api';
 import type {
   FolderSummary,
+  MediaTypeFilter,
   MonthBucket,
   MoveProgress,
+  QueueBucket,
+  QueueGroupBy,
   QueueMode,
+  QueueSortBy,
   ScanProgress,
 } from '../types/media';
 import { AppInfoModal } from './AppInfoModal';
 import { AppLogoMenu } from './AppLogoMenu';
+import { BucketGrid } from './BucketGrid';
 import { UpdateBanner } from './UpdateBanner';
+import { WatchedFoldersPanel } from './WatchedFoldersPanel';
 
 interface DashboardProps {
   folders: FolderSummary[];
   months: MonthBucket[];
+  buckets: QueueBucket[];
+  groupBy: QueueGroupBy;
+  bucketSortBy: QueueSortBy;
+  mediaFilter: MediaTypeFilter;
   stagedCount: number;
   stagedBytes: number;
   scanning: boolean;
@@ -34,11 +33,14 @@ interface DashboardProps {
   movingMonth: string | null;
   moveProgress: MoveProgress | null;
   updater: AppUpdater;
+  onGroupByChange: (groupBy: QueueGroupBy) => void;
+  onBucketSortByChange: (sortBy: QueueSortBy) => void;
+  onMediaFilterChange: (mediaFilter: MediaTypeFilter) => void;
   onAddFolder: () => void;
   onRescanFolder: (path: string) => void;
   onRemoveFolder: (id: number) => void;
   onMoveMonth: (monthKey: string, label: string) => void;
-  onStartQueue: (mode: QueueMode) => void;
+  onStartQueue: (mode: QueueMode, sortOverride?: QueueSortBy) => void;
   onOpenDuplicates: () => void;
   onOpenReview: () => void;
 }
@@ -46,6 +48,10 @@ interface DashboardProps {
 export function Dashboard({
   folders,
   months,
+  buckets,
+  groupBy,
+  bucketSortBy,
+  mediaFilter,
   stagedCount,
   stagedBytes,
   scanning,
@@ -53,6 +59,9 @@ export function Dashboard({
   movingMonth,
   moveProgress,
   updater,
+  onGroupByChange,
+  onBucketSortByChange,
+  onMediaFilterChange,
   onAddFolder,
   onRescanFolder,
   onRemoveFolder,
@@ -68,7 +77,6 @@ export function Dashboard({
 
   return (
     <div className="flex h-screen flex-col bg-zinc-950 text-zinc-100">
-      {/* Top Bar */}
       <header className="flex items-center justify-between border-b border-zinc-800/80 px-6 py-4">
         <AppLogoMenu
           totalItems={totalItems}
@@ -132,7 +140,6 @@ export function Dashboard({
         </div>
       </header>
 
-      {/* Main Content */}
       <main className="flex-1 overflow-y-auto p-6">
         {folders.length === 0 ? (
           <div className="mx-auto mt-20 flex max-w-md flex-col items-center rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 p-10 text-center">
@@ -153,202 +160,26 @@ export function Dashboard({
           </div>
         ) : (
           <div className="mx-auto grid max-w-6xl grid-cols-1 gap-8 lg:grid-cols-3">
-            {/* Left 2 cols: By Month Checklist */}
-            <section className="lg:col-span-2">
-              <div className="mb-4 flex items-center gap-2">
-                <Calendar className="h-4 w-4 text-indigo-400" />
-                <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
-                  Clean by Month
-                </h2>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {months.map((m) => {
-                  const pct =
-                    m.totalItems > 0
-                      ? Math.round((m.reviewedItems / m.totalItems) * 100)
-                      : 0;
-                  const done = m.totalItems > 0 && m.reviewedItems >= m.totalItems;
-                  const isMoving = movingMonth === m.monthKey;
-
-                  return (
-                    <div
-                      key={m.monthKey}
-                      className="group flex flex-col rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4 transition hover:border-indigo-500/50 hover:bg-zinc-900"
-                    >
-                      <div className="flex w-full items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onStartQueue({
-                              kind: 'month',
-                              monthKey: m.monthKey,
-                              label: m.label,
-                            })
-                          }
-                          className="min-w-0 flex-1 text-left font-medium text-zinc-100 group-hover:text-indigo-300"
-                        >
-                          {m.label}
-                        </button>
-
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={isMoving}
-                            title={`Move all media from ${m.label} to a folder`}
-                            onClick={() => onMoveMonth(m.monthKey, m.label)}
-                            className="flex items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-800/80 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-indigo-500/50 hover:bg-zinc-800 hover:text-indigo-300 disabled:opacity-50"
-                          >
-                            <FolderInput className="h-3 w-3" />
-                            {isMoving ? 'Moving...' : 'Move'}
-                          </button>
-
-                          {done ? (
-                            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                          ) : (
-                            <span className="text-xs text-zinc-400">{pct}%</span>
-                          )}
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onStartQueue({
-                            kind: 'month',
-                            monthKey: m.monthKey,
-                            label: m.label,
-                          })
-                        }
-                        className="mt-2 flex w-full flex-col text-left"
-                      >
-                        <div className="flex w-full items-center justify-between text-xs text-zinc-400">
-                          <span>
-                            {m.reviewedItems} / {m.totalItems} reviewed
-                          </span>
-                          <span>{formatBytes(m.totalBytes)}</span>
-                        </div>
-
-                        <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-                          <div
-                            className={`h-full transition-all ${
-                              done ? 'bg-emerald-500' : 'bg-indigo-500'
-                            }`}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-
-                        {isMoving && moveProgress && (
-                          <div className="mt-3 rounded-lg border border-indigo-500/30 bg-indigo-500/10 p-2">
-                            <div className="flex items-center justify-between text-[11px] text-indigo-300">
-                              <span className="truncate pr-2">
-                                Moving {moveProgress.fileName}
-                              </span>
-                              <span className="shrink-0 font-mono">
-                                {moveProgress.current}/{moveProgress.total} (
-                                {Math.round(
-                                  (moveProgress.current / moveProgress.total) * 100,
-                                )}
-                                %)
-                              </span>
-                            </div>
-                            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-                              <div
-                                className="h-full bg-indigo-400 transition-all"
-                                style={{
-                                  width: `${Math.round(
-                                    (moveProgress.current / moveProgress.total) * 100,
-                                  )}%`,
-                                }}
-                              />
-                            </div>
-                          </div>
-                        )}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* Right col: By Folder / Album */}
-            <section>
-              <div className="mb-4 flex items-center gap-2">
-                <FolderOpen className="h-4 w-4 text-indigo-400" />
-                <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
-                  Watched Folders
-                </h2>
-              </div>
-
-              <div className="flex flex-col gap-3">
-                {folders.map((f) => {
-                  const pct =
-                    f.totalItems > 0
-                      ? Math.round((f.reviewedItems / f.totalItems) * 100)
-                      : 0;
-                  return (
-                    <div
-                      key={f.id}
-                      className="rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-4"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onStartQueue({
-                              kind: 'folder',
-                              folderId: f.id,
-                              label: f.name,
-                            })
-                          }
-                          className="min-w-0 flex-1 text-left"
-                        >
-                          <div className="flex items-center gap-2">
-                            <span className="truncate font-medium text-zinc-100 hover:text-indigo-300">
-                              {f.name}
-                            </span>
-                            {f.isNetwork && (
-                              <span className="shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
-                                NAS
-                              </span>
-                            )}
-                          </div>
-                          <div className="truncate text-xs text-zinc-500" title={f.path}>
-                            {f.path}
-                          </div>
-                        </button>
-
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            title="Re-scan folder"
-                            onClick={() => onRescanFolder(f.path)}
-                            className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                          >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            title="Remove folder from index"
-                            onClick={() => onRemoveFolder(f.id)}
-                            className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-rose-400"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="mt-3 flex items-center justify-between text-xs text-zinc-400">
-                        <span>
-                          {f.reviewedItems}/{f.totalItems} ({pct}%)
-                        </span>
-                        <span>{formatBytes(f.totalBytes)}</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
+            <BucketGrid
+              buckets={buckets}
+              totalItems={totalItems}
+              groupBy={groupBy}
+              bucketSortBy={bucketSortBy}
+              mediaFilter={mediaFilter}
+              movingMonth={movingMonth}
+              moveProgress={moveProgress}
+              onGroupByChange={onGroupByChange}
+              onBucketSortByChange={onBucketSortByChange}
+              onMediaFilterChange={onMediaFilterChange}
+              onMoveMonth={onMoveMonth}
+              onStartQueue={onStartQueue}
+            />
+            <WatchedFoldersPanel
+              folders={folders}
+              onStartQueue={onStartQueue}
+              onRescanFolder={onRescanFolder}
+              onRemoveFolder={onRemoveFolder}
+            />
           </div>
         )}
       </main>

@@ -12,6 +12,7 @@ import {
   getFolders,
   getMonthBuckets,
   getQueue,
+  getQueueBuckets,
   getStagedTrash,
   moveMonthMedia,
   pickFolder,
@@ -23,22 +24,53 @@ import type {
   FolderSummary,
   MediaItem,
   MediaStatus,
+  MediaTypeFilter,
   MonthBucket,
   MoveProgress,
+  QueueBucket,
+  QueueGroupBy,
   QueueMode,
+  QueueSortBy,
   ScanProgress,
 } from './types/media';
 
 type View =
   | { kind: 'dashboard' }
-  | { kind: 'swipe'; mode: QueueMode; items: MediaItem[] }
+  | { kind: 'swipe'; mode: QueueMode; items: MediaItem[]; sortBy: QueueSortBy }
   | { kind: 'duplicates' }
   | { kind: 'review' };
+
+function readStoredPref<T extends string>(key: string, valid: readonly T[], fallback: T): T {
+  try {
+    const val = window.localStorage.getItem(key) as T | null;
+    if (val && valid.includes(val)) return val;
+  } catch {
+    // Ignore storage access errors
+  }
+  return fallback;
+}
 
 export function App() {
   const updater = useAppUpdater();
   const [folders, setFolders] = useState<FolderSummary[]>([]);
   const [months, setMonths] = useState<MonthBucket[]>([]);
+  const [buckets, setBuckets] = useState<QueueBucket[]>([]);
+  const [groupBy, setGroupBy] = useState<QueueGroupBy>(() =>
+    readStoredPref(
+      'win-whisk.groupBy',
+      ['month', 'week', 'day', 'year', 'folder', 'type'] as const,
+      'month',
+    ),
+  );
+  const [bucketSortBy, setBucketSortBy] = useState<QueueSortBy>(() =>
+    readStoredPref('win-whisk.bucketSortBy', ['newest', 'oldest', 'largest', 'smallest', 'random'] as const, 'newest'),
+  );
+  const [queueSortBy, setQueueSortBy] = useState<QueueSortBy>(() =>
+    readStoredPref('win-whisk.queueSortBy', ['newest', 'oldest', 'largest', 'smallest', 'random'] as const, 'newest'),
+  );
+  const [mediaFilter, setMediaFilter] = useState<MediaTypeFilter>(() =>
+    readStoredPref('win-whisk.mediaFilter', ['all', 'image', 'video'] as const, 'all'),
+  );
   const [staged, setStaged] = useState<MediaItem[]>([]);
   const [view, setView] = useState<View>({ kind: 'dashboard' });
   const [scanning, setScanning] = useState(false);
@@ -49,15 +81,17 @@ export function App() {
   const [banner, setBanner] = useState<string | null>(null);
 
   const refreshData = useCallback(async () => {
-    const [f, m, s] = await Promise.all([
+    const [f, m, b, s] = await Promise.all([
       getFolders(),
       getMonthBuckets(),
+      getQueueBuckets(groupBy, bucketSortBy, mediaFilter),
       getStagedTrash(),
     ]);
     setFolders(f);
     setMonths(m);
+    setBuckets(b);
     setStaged(s);
-  }, []);
+  }, [groupBy, bucketSortBy, mediaFilter]);
 
   useEffect(() => {
     let active = true;
@@ -90,7 +124,23 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [refreshData]);
+    // Run startup scan once on mount; buckets refresh separately below
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    getQueueBuckets(groupBy, bucketSortBy, mediaFilter)
+      .then((b) => {
+        if (active) setBuckets(b);
+      })
+      .catch(() => {
+        // Ignore transient bucket load errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [groupBy, bucketSortBy, mediaFilter]);
 
   const showBanner = (msg: string) => {
     setBanner(msg);
@@ -172,16 +222,36 @@ export function App() {
     }
   };
 
-  const handleStartQueue = async (mode: QueueMode) => {
+  const handleStartQueue = async (
+    mode: QueueMode,
+    sortOverride?: QueueSortBy,
+  ) => {
+    const effectiveSort = sortOverride ?? queueSortBy;
     try {
-      const items = await getQueue(mode, false);
+      const items = await getQueue(mode, false, effectiveSort, mediaFilter);
       if (items.length === 0) {
         showBanner(`No unreviewed items left in ${mode.label}.`);
         return;
       }
-      setView({ kind: 'swipe', mode, items });
+      setView({ kind: 'swipe', mode, items, sortBy: effectiveSort });
     } catch (err) {
       showBanner(`Failed to load queue: ${formatApiError(err)}`);
+    }
+  };
+
+  const handleQueueSortChange = async (nextSort: QueueSortBy) => {
+    setQueueSortBy(nextSort);
+    try {
+      window.localStorage.setItem('win-whisk.queueSortBy', nextSort);
+    } catch {
+      // Ignore
+    }
+    if (view.kind !== 'swipe') return;
+    try {
+      const items = await getQueue(view.mode, false, nextSort, mediaFilter);
+      setView({ kind: 'swipe', mode: view.mode, items, sortBy: nextSort });
+    } catch (err) {
+      showBanner(`Failed to sort queue: ${formatApiError(err)}`);
     }
   };
 
@@ -281,6 +351,10 @@ export function App() {
         <Dashboard
           folders={folders}
           months={months}
+          buckets={buckets}
+          groupBy={groupBy}
+          bucketSortBy={bucketSortBy}
+          mediaFilter={mediaFilter}
           stagedCount={staged.length}
           stagedBytes={stagedBytes}
           scanning={scanning}
@@ -288,11 +362,35 @@ export function App() {
           movingMonth={movingMonth}
           moveProgress={moveProgress}
           updater={updater}
+          onGroupByChange={(next) => {
+            setGroupBy(next);
+            try {
+              window.localStorage.setItem('win-whisk.groupBy', next);
+            } catch {
+              // Ignore
+            }
+          }}
+          onBucketSortByChange={(next) => {
+            setBucketSortBy(next);
+            try {
+              window.localStorage.setItem('win-whisk.bucketSortBy', next);
+            } catch {
+              // Ignore
+            }
+          }}
+          onMediaFilterChange={(next) => {
+            setMediaFilter(next);
+            try {
+              window.localStorage.setItem('win-whisk.mediaFilter', next);
+            } catch {
+              // Ignore
+            }
+          }}
           onAddFolder={() => void handleAddFolder()}
           onRescanFolder={(p) => void handleRescanFolder(p)}
           onRemoveFolder={(id) => void handleRemoveFolder(id)}
           onMoveMonth={(k, l) => void handleMoveMonth(k, l)}
-          onStartQueue={(m) => void handleStartQueue(m)}
+          onStartQueue={(m, sortOverride) => void handleStartQueue(m, sortOverride)}
           onOpenDuplicates={openDuplicates}
           onOpenReview={openReview}
         />
@@ -313,9 +411,12 @@ export function App() {
 
       {view.kind === 'swipe' && (
         <SwipeDeck
+          key={`${view.mode.kind}-${view.sortBy}`}
           mode={view.mode}
           items={view.items}
+          sortBy={view.sortBy}
           stagedCount={staged.length}
+          onSortChange={(next) => void handleQueueSortChange(next)}
           onDecision={handleDecision}
           onUndo={handleUndo}
           onBack={openDashboard}

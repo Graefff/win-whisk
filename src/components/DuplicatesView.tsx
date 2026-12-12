@@ -3,10 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import {
   ArrowLeft,
   CheckCircle2,
-  Columns2,
   Copy,
-  Film,
-  ImageOff,
   Loader2,
   Search,
   Sparkles,
@@ -19,21 +16,23 @@ import {
   findSimilarPhotos,
   formatApiError,
   formatBytes,
-  formatDate,
-  getThumbnailUrl,
   stageItemsTrash,
 } from '../lib/api';
+import {
+  buildAutoSelection,
+  type DedupeMode,
+  type KeepRule,
+} from '../lib/duplicates';
 import type {
   DedupeProgress,
   DuplicateGroup,
   DuplicateScanResult,
   FolderSummary,
   MediaItem,
+  MediaTypeFilter,
 } from '../types/media';
 import { CompareModal } from './CompareModal';
-
-type DedupeMode = 'exact' | 'similar';
-type KeepRule = 'smart' | 'largest' | 'oldest' | 'shortest' | 'folder';
+import { DuplicateGroupCard } from './DuplicateGroupCard';
 
 interface DuplicatesViewProps {
   folders: FolderSummary[];
@@ -41,102 +40,6 @@ interface DuplicatesViewProps {
   onOpenReview: () => void;
   onBack: () => void;
   onNotify: (msg: string) => void;
-}
-
-function GroupThumbnail({ item }: { item: MediaItem }) {
-  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    if (item.mediaType !== 'image') return;
-    getThumbnailUrl(item.path)
-      .then((url) => {
-        if (active) {
-          setFailed(false);
-          setThumbUrl(url);
-        }
-      })
-      .catch(() => {
-        if (active) setFailed(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, [item.mediaType, item.path]);
-
-  if (item.mediaType === 'video') {
-    return (
-      <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400">
-        <Film className="h-6 w-6" />
-      </div>
-    );
-  }
-
-  if (failed) {
-    return (
-      <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-500">
-        <ImageOff className="h-5 w-5" />
-      </div>
-    );
-  }
-
-  if (!thumbUrl) {
-    return (
-      <div className="h-20 w-20 shrink-0 animate-pulse rounded-lg border border-zinc-800 bg-zinc-950" />
-    );
-  }
-
-  return (
-    <img
-      src={thumbUrl}
-      alt={item.fileName}
-      className="h-20 w-20 shrink-0 rounded-lg border border-zinc-800 object-cover"
-    />
-  );
-}
-
-function pickKeepItem(
-  items: MediaItem[],
-  rule: KeepRule,
-  preferredFolderId: number | null,
-): MediaItem | undefined {
-  if (items.length === 0) return undefined;
-  const sorted = [...items].sort((a, b) => {
-    if (rule === 'folder' && preferredFolderId !== null) {
-      const aMatch = a.folderId === preferredFolderId ? 1 : 0;
-      const bMatch = b.folderId === preferredFolderId ? 1 : 0;
-      if (aMatch !== bMatch) return bMatch - aMatch;
-    }
-    if (rule === 'largest') {
-      if (a.sizeBytes !== b.sizeBytes) return b.sizeBytes - a.sizeBytes;
-    }
-    if (rule === 'oldest') {
-      if (a.capturedAt !== b.capturedAt) return a.capturedAt - b.capturedAt;
-    }
-    if (rule === 'shortest') {
-      if (a.path.length !== b.path.length) return a.path.length - b.path.length;
-    }
-    return 0;
-  });
-  return sorted[0];
-}
-
-function buildAutoSelection(
-  groups: DuplicateGroup[],
-  rule: KeepRule,
-  preferredFolderId: number | null,
-): Set<number> {
-  const next = new Set<number>();
-  for (const group of groups) {
-    const keepItem = pickKeepItem(group.items, rule, preferredFolderId);
-    for (const item of group.items) {
-      if (item.id !== keepItem?.id && item.status !== 'staged_trash') {
-        next.add(item.id);
-      }
-    }
-  }
-  return next;
 }
 
 export function DuplicatesView({
@@ -148,7 +51,7 @@ export function DuplicatesView({
 }: DuplicatesViewProps) {
   const [mode, setMode] = useState<DedupeMode>('exact');
   const [maxDistance, setMaxDistance] = useState<number>(8);
-  const [scanning, setScanning] = useState(true);
+  const [scanning, setScanning] = useState(false);
   const [staging, setStaging] = useState(false);
   const [scanTrigger, setScanTrigger] = useState(0);
   const [progress, setProgress] = useState<DedupeProgress | null>(null);
@@ -161,7 +64,7 @@ export function DuplicatesView({
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [folderFilter, setFolderFilter] = useState<number | 'all'>('all');
-  const [typeFilter, setTypeFilter] = useState<'all' | 'image' | 'video'>('all');
+  const [typeFilter, setTypeFilter] = useState<MediaTypeFilter>('all');
   const [comparePair, setComparePair] = useState<{
     left: MediaItem;
     right: MediaItem;
@@ -170,8 +73,15 @@ export function DuplicatesView({
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (scanTrigger === 0) return;
     let active = true;
     let unlisten: (() => void) | undefined;
+
+    const scanFilter = {
+      folderId: folderFilter === 'all' ? null : folderFilter,
+      mediaFilter: typeFilter,
+      searchQuery,
+    };
 
     const execute = async () => {
       unlisten = await listen<DedupeProgress>('dedupe-progress', (event) => {
@@ -180,8 +90,8 @@ export function DuplicatesView({
       try {
         const res =
           mode === 'exact'
-            ? await findDuplicates()
-            : await findSimilarPhotos(maxDistance);
+            ? await findDuplicates(scanFilter)
+            : await findSimilarPhotos(maxDistance, scanFilter);
         if (!active) return;
         setResult(res);
         setSelectedIds(buildAutoSelection(res.groups, keepRule, preferredFolderId));
@@ -202,9 +112,9 @@ export function DuplicatesView({
       unlisten?.();
       void cancelDedupe();
     };
-    // Intentionally re-run only when mode, threshold, or explicit scanTrigger changes
+    // Intentionally run only when user clicks Start Scan / Rescan (scanTrigger)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, maxDistance, scanTrigger, onNotify]);
+  }, [scanTrigger, onNotify]);
 
   const filteredGroups = useMemo(() => {
     if (!result) return [];
@@ -250,11 +160,8 @@ export function DuplicatesView({
   const toggleItem = (id: number) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
   };
@@ -263,11 +170,8 @@ export function DuplicatesView({
     setSelectedIds((prev) => {
       const next = new Set(prev);
       for (const item of group.items) {
-        if (item.id === keepId) {
-          next.delete(item.id);
-        } else if (item.status !== 'staged_trash') {
-          next.add(item.id);
-        }
+        if (item.id === keepId) next.delete(item.id);
+        else if (item.status !== 'staged_trash') next.add(item.id);
       }
       return next;
     });
@@ -280,13 +184,13 @@ export function DuplicatesView({
     }
   };
 
-  const switchMode = (nextMode: DedupeMode) => {
-    if (nextMode === mode) return;
-    setScanning(true);
+  const resetForConfigChange = () => {
+    void cancelDedupe();
+    setScanning(false);
     setProgress(null);
     setResult(null);
     setSelectedIds(new Set());
-    setMode(nextMode);
+    setScanTrigger(0);
   };
 
   const handleStageSelected = async () => {
@@ -297,7 +201,6 @@ export function DuplicatesView({
       const count = await stageItemsTrash(ids);
       await onStaged(count);
 
-      // Update local state immediately without re-scanning disk
       const stagedSet = new Set(ids);
       const nextGroups = result.groups
         .map((g) => ({
@@ -305,19 +208,17 @@ export function DuplicatesView({
           items: g.items.filter((item) => !stagedSet.has(item.id)),
         }))
         .filter((g) => g.items.length >= 2);
-      const totalDuplicateFiles = nextGroups.reduce(
-        (sum, g) => sum + Math.max(0, g.items.length - 1),
-        0,
-      );
-      const totalReclaimableBytes = nextGroups.reduce(
-        (sum, g) => sum + g.reclaimableBytes,
-        0,
-      );
       setResult({
         ...result,
         groups: nextGroups,
-        totalDuplicateFiles,
-        totalReclaimableBytes,
+        totalDuplicateFiles: nextGroups.reduce(
+          (sum, g) => sum + Math.max(0, g.items.length - 1),
+          0,
+        ),
+        totalReclaimableBytes: nextGroups.reduce(
+          (sum, g) => sum + g.reclaimableBytes,
+          0,
+        ),
       });
       setSelectedIds(new Set());
     } catch (err) {
@@ -353,16 +254,19 @@ export function DuplicatesView({
                     : 'Computing perceptual image hashes...'
                 : result
                   ? `${result.groups.length} groups · ${result.totalDuplicateFiles} extra copies (${formatBytes(result.totalReclaimableBytes)} reclaimable)`
-                  : 'Ready'}
+                  : 'Ready to scan'}
             </p>
           </div>
         </div>
 
-        {/* Mode Tabs */}
         <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900 p-1 text-xs">
           <button
             type="button"
-            onClick={() => switchMode('exact')}
+            onClick={() => {
+              if (mode === 'exact') return;
+              resetForConfigChange();
+              setMode('exact');
+            }}
             className={`rounded-lg px-3 py-1.5 font-medium transition ${
               mode === 'exact'
                 ? 'bg-indigo-600 text-white'
@@ -373,7 +277,11 @@ export function DuplicatesView({
           </button>
           <button
             type="button"
-            onClick={() => switchMode('similar')}
+            onClick={() => {
+              if (mode === 'similar') return;
+              resetForConfigChange();
+              setMode('similar');
+            }}
             className={`rounded-lg px-3 py-1.5 font-medium transition ${
               mode === 'similar'
                 ? 'bg-indigo-600 text-white'
@@ -427,7 +335,6 @@ export function DuplicatesView({
         </div>
       </header>
 
-      {/* Filters & Keep-Rule Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/60 bg-zinc-900/40 px-6 py-2.5 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
@@ -458,9 +365,7 @@ export function DuplicatesView({
 
           <select
             value={typeFilter}
-            onChange={(e) =>
-              setTypeFilter(e.target.value as 'all' | 'image' | 'video')
-            }
+            onChange={(e) => setTypeFilter(e.target.value as MediaTypeFilter)}
             className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
           >
             <option value="all">All Media</option>
@@ -472,9 +377,7 @@ export function DuplicatesView({
             <select
               value={maxDistance}
               onChange={(e) => {
-                setScanning(true);
-                setProgress(null);
-                setResult(null);
+                resetForConfigChange();
                 setMaxDistance(Number(e.target.value));
               }}
               className="rounded-lg border border-indigo-500/40 bg-zinc-950 px-2.5 py-1.5 text-xs text-indigo-300 focus:border-indigo-500 focus:outline-none"
@@ -526,9 +429,9 @@ export function DuplicatesView({
               setProgress(null);
               setScanTrigger((n) => n + 1);
             }}
-            className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+            className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
           >
-            Rescan
+            {result ? 'Rescan' : 'Start Scan'}
           </button>
         </div>
       </div>
@@ -544,16 +447,35 @@ export function DuplicatesView({
                   : 'Analyzing visual similarity (dHash)...'}
               </p>
               <p className="mt-1 text-xs text-zinc-400">
-                {mode === 'exact'
-                  ? 'Cached hashes are reused automatically; only changed or uncached size matches are read.'
-                  : 'Perceptual hashes are cached in SQLite for instant repeat scans.'}
+                Only items matching your active filters are read from disk.
               </p>
             </div>
-          ) : !result || filteredGroups.length === 0 ? (
+          ) : !result ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/30 py-24 text-center">
+              <Copy className="mb-3 h-10 w-10 text-indigo-400" />
+              <p className="text-base font-medium text-zinc-200">
+                Configure your scan options above
+              </p>
+              <p className="mt-1 max-w-md text-xs text-zinc-400">
+                Choose Exact (SHA-256) or Similar Photos (dHash), folder/type filters, and Keep Rule, then click Start Scan.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setScanning(true);
+                  setProgress(null);
+                  setScanTrigger((n) => n + 1);
+                }}
+                className="mt-5 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-500"
+              >
+                Start Scan
+              </button>
+            </div>
+          ) : filteredGroups.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 py-24 text-center">
               <CheckCircle2 className="mb-3 h-10 w-10 text-emerald-500" />
               <p className="text-base font-medium text-zinc-200">
-                {result && result.groups.length > 0
+                {result.groups.length > 0
                   ? 'No groups match your current filters'
                   : mode === 'exact'
                     ? 'No exact duplicates found'
@@ -571,11 +493,6 @@ export function DuplicatesView({
               {rowVirtualizer.getVirtualItems().map((virtualRow) => {
                 const group = filteredGroups[virtualRow.index];
                 if (!group) return null;
-                const keepItem = pickKeepItem(
-                  group.items,
-                  keepRule,
-                  preferredFolderId,
-                );
                 return (
                   <div
                     key={group.hash}
@@ -590,108 +507,16 @@ export function DuplicatesView({
                       paddingBottom: '16px',
                     }}
                   >
-                    <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
-                      <div className="mb-3 flex items-center gap-4 border-b border-zinc-800/80 pb-3">
-                        <GroupThumbnail item={group.items[0]} />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Copy className="h-4 w-4 text-indigo-400" />
-                            <span className="text-sm font-semibold text-zinc-100">
-                              {group.items.length} copies
-                            </span>
-                            <span className="rounded bg-zinc-800 px-2 py-0.5 text-xs text-zinc-300">
-                              {mode === 'exact'
-                                ? `${formatBytes(group.sizeBytes)} each`
-                                : `Best: ${formatBytes(group.sizeBytes)}`}
-                            </span>
-                            <span className="rounded bg-rose-500/15 px-2 py-0.5 text-xs font-medium text-rose-300">
-                              {formatBytes(group.reclaimableBytes)} reclaimable
-                            </span>
-                          </div>
-                          <p className="mt-1 truncate font-mono text-[11px] text-zinc-500">
-                            {group.hash}
-                          </p>
-                        </div>
-
-                        {group.items.length >= 2 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setComparePair({
-                                left: group.items[0],
-                                right: group.items[1],
-                              })
-                            }
-                            className="flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
-                          >
-                            <Columns2 className="h-3.5 w-3.5 text-indigo-400" />
-                            Compare
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="space-y-1.5">
-                        {group.items.map((item) => {
-                          const checked = selectedIds.has(item.id);
-                          const isStaged = item.status === 'staged_trash';
-                          const isRecommended = item.id === keepItem?.id;
-                          return (
-                            <div
-                              key={item.id}
-                              className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs transition ${
-                                checked
-                                  ? 'border-rose-500/40 bg-rose-500/10'
-                                  : 'border-zinc-800/80 bg-zinc-950/60 hover:bg-zinc-900'
-                              }`}
-                            >
-                              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  disabled={isStaged}
-                                  onChange={() => toggleItem(item.id)}
-                                  className="h-4 w-4 rounded border-zinc-700 bg-zinc-900 text-rose-500 focus:ring-rose-500"
-                                />
-                                <div className="min-w-0">
-                                  <p
-                                    className="truncate font-medium text-zinc-200"
-                                    title={item.path}
-                                  >
-                                    {item.path}
-                                  </p>
-                                  <p className="text-[11px] text-zinc-500">
-                                    {formatBytes(item.sizeBytes)} ·{' '}
-                                    {formatDate(item.capturedAt)}
-                                  </p>
-                                </div>
-                              </label>
-
-                              <div className="flex shrink-0 items-center gap-2">
-                                {isRecommended && (
-                                  <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                                    Keep
-                                  </span>
-                                )}
-                                {isStaged && (
-                                  <span className="rounded bg-rose-500/15 px-2 py-0.5 text-[11px] text-rose-300">
-                                    Staged
-                                  </span>
-                                )}
-                                {!isStaged && (
-                                  <button
-                                    type="button"
-                                    onClick={() => keepOnlyInGroup(group, item.id)}
-                                    className="rounded border border-zinc-700 bg-zinc-800 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-700"
-                                  >
-                                    Keep Only This
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </section>
+                    <DuplicateGroupCard
+                      group={group}
+                      mode={mode}
+                      keepRule={keepRule}
+                      preferredFolderId={preferredFolderId}
+                      selectedIds={selectedIds}
+                      onToggleItem={toggleItem}
+                      onKeepOnly={keepOnlyInGroup}
+                      onCompare={(left, right) => setComparePair({ left, right })}
+                    />
                   </div>
                 );
               })}
@@ -708,9 +533,7 @@ export function DuplicatesView({
             setSelectedIds((prev) => {
               const next = new Set(prev);
               next.delete(keepItem.id);
-              if (trashItem.status !== 'staged_trash') {
-                next.add(trashItem.id);
-              }
+              if (trashItem.status !== 'staged_trash') next.add(trashItem.id);
               return next;
             });
             setComparePair(null);

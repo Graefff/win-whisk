@@ -2,12 +2,22 @@ use crate::error::{AppError, AppResult};
 use crate::path_guard::is_supported_media_ext;
 use exif::{In, Reader, Tag, Value};
 use image::imageops::FilterType;
-use image::DynamicImage;
+use image::{DynamicImage, RgbImage};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::BufReader;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
+use windows::core::PCWSTR;
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat24bppRGB, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::Foundation::GENERIC_READ;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
 
 pub struct ThumbnailSemaphore {
     state: Mutex<usize>,
@@ -89,6 +99,146 @@ pub fn apply_exif_orientation(img: DynamicImage, src: &Path) -> DynamicImage {
     }
 }
 
+pub fn preview_cache_path(file_path: &str, mtime: u64, cache_dir: &Path) -> PathBuf {
+    let mut hasher = Sha256::new();
+    hasher.update(file_path.as_bytes());
+    hasher.update(mtime.to_le_bytes());
+    let key = hex::encode(hasher.finalize());
+    cache_dir.join(format!("{key}_preview.jpg"))
+}
+
+pub fn decode_with_wic(src: &Path) -> AppResult<DynamicImage> {
+    let wide: Vec<u16> = src
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let should_uninit = hr.is_ok();
+
+        let res = (|| -> windows::core::Result<DynamicImage> {
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let decoder = factory.CreateDecoderFromFilename(
+                PCWSTR(wide.as_ptr()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )?;
+            let frame = decoder.GetFrame(0)?;
+            let mut w = 0u32;
+            let mut h = 0u32;
+            frame.GetSize(&mut w, &mut h)?;
+
+            let converter = factory.CreateFormatConverter()?;
+            converter.Initialize(
+                &frame,
+                &GUID_WICPixelFormat24bppRGB,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeMedianCut,
+            )?;
+
+            let stride = w.saturating_mul(3);
+            let buf_len = (stride as usize).saturating_mul(h as usize);
+            let mut buf = vec![0u8; buf_len];
+            converter.CopyPixels(std::ptr::null(), stride, &mut buf)?;
+
+            let rgb = RgbImage::from_raw(w, h, buf).ok_or_else(|| {
+                windows::core::Error::from(windows::Win32::Foundation::E_FAIL)
+            })?;
+            Ok(DynamicImage::ImageRgb8(rgb))
+        })();
+
+        if should_uninit {
+            CoUninitialize();
+        }
+
+        res.map_err(|e| {
+            let code = e.code().0 as u32;
+            // WINCODEC_ERR_COMPONENTNOTFOUND = 0x88982F50
+            if code == 0x8898_2F50 {
+                AppError::OperationFailed(
+                    "HEIC codec missing on Windows — install 'HEIF Image Extensions' from Microsoft Store".into(),
+                )
+            } else {
+                AppError::OperationFailed("Failed to decode HEIC/HEIF image via Windows WIC".into())
+            }
+        })
+    }
+}
+
+pub fn decode_media_image(src: &Path) -> AppResult<DynamicImage> {
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if matches!(ext.as_str(), "heic" | "heif") {
+        decode_with_wic(src)
+    } else {
+        let img = image::open(src)
+            .map_err(|_| AppError::OperationFailed("Failed to decode image".into()))?;
+        Ok(apply_exif_orientation(img, src))
+    }
+}
+
+pub fn get_or_create_preview(
+    file_path: &str,
+    cache_dir: &Path,
+    limiter: &ThumbnailSemaphore,
+) -> AppResult<String> {
+    let src = Path::new(file_path);
+    if !src.exists() || !src.is_file() {
+        return Err(AppError::NotFound("Media file not found".into()));
+    }
+
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if !matches!(ext.as_str(), "heic" | "heif") {
+        return Ok(file_path.to_string());
+    }
+
+    let mtime = fs::metadata(src)?
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let preview_path = preview_cache_path(file_path, mtime, cache_dir);
+    if preview_path.exists() {
+        return Ok(preview_path.to_string_lossy().to_string());
+    }
+
+    let _permit = limiter.acquire();
+    if preview_path.exists() {
+        return Ok(preview_path.to_string_lossy().to_string());
+    }
+
+    fs::create_dir_all(cache_dir)?;
+    let img = decode_with_wic(src)?;
+    let capped = if img.width() > 2560 || img.height() > 2560 {
+        img.resize(2560, 2560, FilterType::Triangle)
+    } else {
+        img
+    };
+    capped
+        .to_rgb8()
+        .save_with_format(&preview_path, image::ImageFormat::Jpeg)
+        .map_err(|_| AppError::OperationFailed("Failed to save HEIC preview".into()))?;
+
+    Ok(preview_path.to_string_lossy().to_string())
+}
+
 pub fn get_or_create_thumbnail_limited(
     file_path: &str,
     cache_dir: &Path,
@@ -116,8 +266,11 @@ pub fn get_or_create_thumbnail(file_path: &str, cache_dir: &Path) -> AppResult<S
         ));
     }
 
-    // Only generate resized thumbnails for formats supported natively by the `image` crate.
-    if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif") {
+    // Generate resized thumbnails for supported raster formats (including HEIC/HEIF via WIC).
+    if !matches!(
+        ext.as_str(),
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "heic" | "heif"
+    ) {
         return Ok(file_path.to_string());
     }
 
@@ -134,9 +287,7 @@ pub fn get_or_create_thumbnail(file_path: &str, cache_dir: &Path) -> AppResult<S
     }
 
     fs::create_dir_all(cache_dir)?;
-    let img = image::open(src)
-        .map_err(|_| AppError::OperationFailed("Failed to decode image for thumbnail".into()))?;
-    let oriented = apply_exif_orientation(img, src);
+    let oriented = decode_media_image(src)?;
     let thumb = oriented.resize(360, 360, FilterType::Triangle);
     thumb
         .to_rgb8()

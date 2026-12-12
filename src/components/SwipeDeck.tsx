@@ -7,21 +7,37 @@ import {
 import {
   ArrowLeft,
   Check,
+  FolderOpen,
   ImageOff,
   Info,
+  LayoutList,
+  Loader2,
   RotateCcw,
   Trash2,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSwipeShortcuts } from '../hooks/useSwipeShortcuts';
-import { formatBytes, formatDate, getMediaUrl } from '../lib/api';
-import type { MediaItem, MediaStatus, QueueMode } from '../types/media';
+import { useZoomPan } from '../hooks/useZoomPan';
+import {
+  formatBytes,
+  formatDate,
+  getMediaUrl,
+  getPreviewUrl,
+  isTranscodedImageExt,
+  revealInExplorer,
+} from '../lib/api';
+import type { MediaItem, MediaStatus, QueueMode, QueueSortBy } from '../types/media';
 import { FileDetailsPane } from './FileDetailsPane';
+import { UpNextStrip } from './UpNextStrip';
 
 interface SwipeDeckProps {
   mode: QueueMode;
   items: MediaItem[];
+  sortBy: QueueSortBy;
   stagedCount: number;
+  onSortChange: (sortBy: QueueSortBy) => void;
   onDecision: (item: MediaItem, status: 'kept' | 'staged_trash') => Promise<void>;
   onUndo: (item: MediaItem, previousStatus: MediaStatus) => Promise<void>;
   onBack: () => void;
@@ -37,18 +53,49 @@ interface HistoryEntry {
 export function SwipeDeck({
   mode,
   items,
+  sortBy,
   stagedCount,
+  onSortChange,
   onDecision,
   onUndo,
   onBack,
   onOpenReview,
 }: SwipeDeckProps) {
+  const [queueItems, setQueueItems] = useState<MediaItem[]>(items);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [showInfo, setShowInfo] = useState(false);
+  const [showUpNext, setShowUpNext] = useState(() => {
+    try {
+      return window.localStorage.getItem('win-whisk.showUpNext') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [muted, setMuted] = useState(() => {
+    try {
+      return window.localStorage.getItem('win-whisk.videoMuted') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const {
+    zoom,
+    pan,
+    resetZoom,
+    handleWheel,
+    toggleDoubleClickZoom,
+    startPan,
+    movePan,
+    endPan,
+  } = useZoomPan();
   const [busy, setBusy] = useState(false);
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
+  const [transcodedPreview, setTranscodedPreview] = useState<{
+    key: string;
+    url: string;
+  } | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const x = useMotionValue(0);
@@ -56,23 +103,52 @@ export function SwipeDeck({
   const trashOpacity = useTransform(x, [-160, -40, 0], [1, 0.35, 0]);
   const keepOpacity = useTransform(x, [0, 40, 160], [0, 0.35, 1]);
 
-  const currentItem = items[currentIndex] ?? null;
+  const currentItem = queueItems[currentIndex] ?? null;
   const mediaKey = currentItem ? `${currentItem.id}-${retryNonce}` : null;
   const mediaError = mediaKey !== null && failedKey === mediaKey;
+  const needsTranscode =
+    currentItem?.mediaType === 'image' && isTranscodedImageExt(currentItem.ext);
+
+  // Resolve HEIC/HEIF preview via Windows WIC when needed
+  useEffect(() => {
+    if (!currentItem || !needsTranscode || !mediaKey) return;
+    let active = true;
+    getPreviewUrl(currentItem.path, currentItem.ext)
+      .then((url) => {
+        if (active) {
+          setFailedKey(null);
+          setTranscodedPreview({ key: mediaKey, url });
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setFailedKey(mediaKey);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentItem, needsTranscode, mediaKey]);
 
   const progressPct =
-    items.length > 0 ? Math.min(100, Math.round((currentIndex / items.length) * 100)) : 0;
+    queueItems.length > 0
+      ? Math.min(100, Math.round((currentIndex / queueItems.length) * 100))
+      : 0;
 
   // Preload next 2 images
   useEffect(() => {
     for (let offset = 1; offset <= 2; offset++) {
-      const next = items[currentIndex + offset];
+      const next = queueItems[currentIndex + offset];
       if (next && next.mediaType === 'image') {
-        const img = new Image();
-        img.src = getMediaUrl(next.path);
+        if (isTranscodedImageExt(next.ext)) {
+          void getPreviewUrl(next.path, next.ext).catch(() => {});
+        } else {
+          const img = new Image();
+          img.src = getMediaUrl(next.path);
+        }
       }
     }
-  }, [currentIndex, items]);
+  }, [currentIndex, queueItems]);
 
   const releaseVideo = useCallback(() => {
     const el = videoRef.current;
@@ -102,10 +178,11 @@ export function SwipeDeck({
         { index: currentIndex, item: currentItem, previousStatus: currentItem.status },
       ]);
       x.set(0);
+      resetZoom();
       setCurrentIndex((idx) => idx + 1);
       setBusy(false);
     },
-    [busy, currentIndex, currentItem, onDecision, releaseVideo, x],
+    [busy, currentIndex, currentItem, onDecision, releaseVideo, resetZoom, x],
   );
 
   const handleUndo = useCallback(async () => {
@@ -117,8 +194,27 @@ export function SwipeDeck({
     setHistory((prev) => prev.slice(0, -1));
     setCurrentIndex(last.index);
     x.set(0);
+    resetZoom();
     setBusy(false);
-  }, [busy, history, onUndo, releaseVideo, x]);
+  }, [busy, history, onUndo, releaseVideo, resetZoom, x]);
+
+  const handlePullUpNext = useCallback(
+    (offset: number) => {
+      const targetIdx = currentIndex + offset;
+      if (busy || targetIdx <= currentIndex || targetIdx >= queueItems.length) {
+        return;
+      }
+      releaseVideo();
+      resetZoom();
+      setQueueItems((prev) => {
+        const next = [...prev];
+        const [pulled] = next.splice(targetIdx, 1);
+        next.splice(currentIndex, 0, pulled);
+        return next;
+      });
+    },
+    [busy, currentIndex, queueItems.length, releaseVideo, resetZoom],
+  );
 
   const handleTogglePlayPause = useCallback(() => {
     const el = videoRef.current;
@@ -128,6 +224,18 @@ export function SwipeDeck({
     }
   }, []);
 
+  const handleToggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('win-whisk.videoMuted', String(next));
+      } catch {
+        // Ignore storage access errors
+      }
+      return next;
+    });
+  }, []);
+
   useSwipeShortcuts({
     isVideo: currentItem?.mediaType === 'video',
     onSwipeLeft: () => void commitSwipe('left'),
@@ -135,6 +243,7 @@ export function SwipeDeck({
     onUndo: () => void handleUndo(),
     onToggleInfo: () => setShowInfo((v) => !v),
     onTogglePlayPause: handleTogglePlayPause,
+    onToggleMute: handleToggleMute,
     onBack: () => {
       releaseVideo();
       onBack();
@@ -160,12 +269,51 @@ export function SwipeDeck({
           <div>
             <h2 className="text-sm font-semibold">{mode.label}</h2>
             <p className="text-xs text-zinc-400">
-              {Math.min(currentIndex + 1, items.length)} of {items.length} ({progressPct}%)
+              {Math.min(currentIndex + 1, queueItems.length)} of {queueItems.length} ({progressPct}%)
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2.5">
+          <select
+            aria-label="Queue item sort order"
+            value={sortBy}
+            onChange={(e) => {
+              releaseVideo();
+              onSortChange(e.target.value as QueueSortBy);
+            }}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
+          >
+            <option value="newest">Sort: Newest</option>
+            <option value="oldest">Sort: Oldest</option>
+            <option value="largest">Sort: Largest</option>
+            <option value="smallest">Sort: Smallest</option>
+            <option value="random">Sort: Shuffle</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowUpNext((prev) => {
+                const next = !prev;
+                try {
+                  window.localStorage.setItem('win-whisk.showUpNext', String(next));
+                } catch {
+                  // Ignore storage access errors
+                }
+                return next;
+              });
+            }}
+            className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+              showUpNext
+                ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-300'
+                : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+            }`}
+          >
+            <LayoutList className="mr-1 inline h-3.5 w-3.5" />
+            {showUpNext ? 'Hide Up Next' : 'Up Next'}
+          </button>
+
           <button
             type="button"
             onClick={() => setShowInfo((v) => !v)}
@@ -178,6 +326,38 @@ export function SwipeDeck({
             <Info className="inline h-3.5 w-3.5 mr-1" />
             Info (I)
           </button>
+
+          {currentItem?.mediaType === 'video' && (
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              title="Toggle Mute (M)"
+              className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                muted
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+              }`}
+            >
+              {muted ? (
+                <VolumeX className="mr-1 inline h-3.5 w-3.5" />
+              ) : (
+                <Volume2 className="mr-1 inline h-3.5 w-3.5" />
+              )}
+              {muted ? 'Muted (M)' : 'Mute (M)'}
+            </button>
+          )}
+
+          {currentItem && (
+            <button
+              type="button"
+              onClick={() => void revealInExplorer(currentItem.path)}
+              title="Show in Windows Explorer"
+              className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800"
+            >
+              <FolderOpen className="mr-1 inline h-3.5 w-3.5 text-indigo-400" />
+              Explorer
+            </button>
+          )}
 
           <button
             type="button"
@@ -201,8 +381,14 @@ export function SwipeDeck({
         />
       </div>
 
-      {/* Main Stage + Optional Right Details Pane */}
+      {/* Main Stage + Optional Vertical Up Next & Right Details Pane */}
       <div className="flex flex-1 overflow-hidden">
+        {showUpNext && currentItem && (
+          <UpNextStrip
+            items={queueItems.slice(currentIndex + 1, currentIndex + 9)}
+            onSelectOffset={handlePullUpNext}
+          />
+        )}
         <main className="relative flex flex-1 items-center justify-center overflow-hidden p-6">
           {!currentItem ? (
           <div className="flex max-w-md flex-col items-center rounded-2xl border border-zinc-800 bg-zinc-900/50 p-10 text-center">
@@ -235,10 +421,11 @@ export function SwipeDeck({
             <motion.div
               key={currentItem.id}
               style={{ x, rotate }}
-              drag="x"
+              drag={zoom === 1 ? 'x' : false}
               dragConstraints={{ left: 0, right: 0 }}
               dragElastic={0.85}
               onDragEnd={(_, info) => {
+                if (zoom > 1) return;
                 if (info.offset.x < -120 || info.velocity.x < -500) {
                   void commitSwipe('left');
                 } else if (info.offset.x > 120 || info.velocity.x > 500) {
@@ -247,8 +434,36 @@ export function SwipeDeck({
                   animate(x, 0, { type: 'spring', stiffness: 400, damping: 28 });
                 }
               }}
+              onWheel={(e) => {
+                if (currentItem.mediaType !== 'image' || mediaError) return;
+                e.preventDefault();
+                handleWheel(e.deltaY);
+              }}
+              onDoubleClick={() => {
+                if (currentItem.mediaType !== 'image' || mediaError) return;
+                toggleDoubleClickZoom();
+              }}
+              onPointerDown={(e) => {
+                if (zoom <= 1 || currentItem.mediaType !== 'image') return;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                startPan(e.clientX, e.clientY);
+              }}
+              onPointerMove={(e) => movePan(e.clientX, e.clientY)}
+              onPointerUp={endPan}
               className="relative flex h-full max-h-[68vh] w-full cursor-grab items-center justify-center overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl active:cursor-grabbing"
             >
+              {zoom > 1 && currentItem.mediaType === 'image' && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    resetZoom();
+                  }}
+                  className="absolute top-4 left-4 z-30 rounded-lg border border-zinc-700 bg-black/75 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-black"
+                >
+                  {zoom.toFixed(1)}x · Reset
+                </button>
+              )}
               {/* Swipe Overlays */}
               <motion.div
                 style={{ opacity: trashOpacity }}
@@ -284,19 +499,31 @@ export function SwipeDeck({
                   </button>
                 </div>
               ) : currentItem.mediaType === 'image' ? (
-                <img
-                  key={mediaKey}
-                  src={
-                    retryNonce > 0
-                      ? `${getMediaUrl(currentItem.path)}?retry=${retryNonce}`
-                      : getMediaUrl(currentItem.path)
-                  }
-                  alt={currentItem.fileName}
-                  draggable={false}
-                  onLoad={() => setFailedKey(null)}
-                  onError={() => setFailedKey(mediaKey)}
-                  className="max-h-full max-w-full object-contain"
-                />
+                needsTranscode && transcodedPreview?.key !== mediaKey ? (
+                  <div className="flex flex-col items-center gap-2 text-zinc-400">
+                    <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
+                    <span className="text-xs">Decoding HEIC preview...</span>
+                  </div>
+                ) : (
+                  <img
+                    key={mediaKey}
+                    src={
+                      needsTranscode
+                        ? transcodedPreview?.url
+                        : retryNonce > 0
+                          ? `${getMediaUrl(currentItem.path)}?retry=${retryNonce}`
+                          : getMediaUrl(currentItem.path)
+                    }
+                    alt={currentItem.fileName}
+                    draggable={false}
+                    onLoad={() => setFailedKey(null)}
+                    onError={() => setFailedKey(mediaKey)}
+                    style={{
+                      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                    }}
+                    className="max-h-full max-w-full object-contain transition-transform duration-75 select-none"
+                  />
+                )
               ) : (
                 <video
                   key={mediaKey}
@@ -309,6 +536,7 @@ export function SwipeDeck({
                   controls
                   autoPlay
                   loop
+                  muted={muted}
                   playsInline
                   onLoadedData={() => setFailedKey(null)}
                   onError={() => setFailedKey(mediaKey)}

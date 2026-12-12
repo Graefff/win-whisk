@@ -1,6 +1,6 @@
-import { X } from 'lucide-react';
+import { FolderOpen, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { formatBytes, formatDate } from '../lib/api';
+import { formatBytes, formatDate, revealInExplorer } from '../lib/api';
 import type { MediaItem } from '../types/media';
 
 interface FileDetailsPaneProps {
@@ -144,6 +144,17 @@ export function FileDetailsPane({ item, onClose }: FileDetailsPaneProps) {
             Month Bucket
           </dt>
           <dd className="mt-1 font-mono text-zinc-300">{item.monthKey}</dd>
+        </div>
+
+        <div className="pt-2">
+          <button
+            type="button"
+            onClick={() => void revealInExplorer(item.path)}
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700"
+          >
+            <FolderOpen className="h-3.5 w-3.5 text-indigo-400" />
+            Show in Explorer
+          </button>
         </div>
       </dl>
     </aside>

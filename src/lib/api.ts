@@ -5,9 +5,13 @@ import type {
   FolderSummary,
   MediaItem,
   MediaStatus,
+  MediaTypeFilter,
   MonthBucket,
   MoveResult,
+  QueueBucket,
+  QueueGroupBy,
   QueueMode,
+  QueueSortBy,
   ScanResult,
   TrashResult,
 } from '../types/media';
@@ -29,6 +33,14 @@ export async function getMonthBuckets(): Promise<MonthBucket[]> {
   return invoke('get_month_buckets');
 }
 
+export async function getQueueBuckets(
+  groupBy: QueueGroupBy,
+  sortBy: QueueSortBy = 'newest',
+  mediaFilter: MediaTypeFilter = 'all',
+): Promise<QueueBucket[]> {
+  return invoke('get_queue_buckets', { groupBy, sortBy, mediaFilter });
+}
+
 export async function scanFolder(folderPath: string): Promise<ScanResult> {
   return invoke('scan_folder', { folderPath });
 }
@@ -40,11 +52,28 @@ export async function removeFolder(folderId: number): Promise<void> {
 export async function getQueue(
   mode: QueueMode,
   includeReviewed = false,
+  sortBy: QueueSortBy = 'newest',
+  mediaFilter: MediaTypeFilter = 'all',
 ): Promise<MediaItem[]> {
+  const bucketKey =
+    mode.kind === 'month'
+      ? mode.monthKey
+      : mode.kind === 'week'
+        ? mode.weekKey
+        : mode.kind === 'day'
+          ? mode.dayKey
+          : mode.kind === 'year'
+            ? mode.yearKey
+            : mode.kind === 'type'
+              ? mode.ext
+              : null;
+
   return invoke('get_queue', {
     mode: mode.kind,
-    monthKey: mode.kind === 'month' ? mode.monthKey : null,
+    bucketKey,
     folderId: mode.kind === 'folder' ? mode.folderId : null,
+    sortBy,
+    mediaFilter,
     includeReviewed,
   });
 }
@@ -71,14 +100,32 @@ export async function moveMonthMedia(
   return invoke('move_month_media', { monthKey, targetDir });
 }
 
-export async function findDuplicates(): Promise<DuplicateScanResult> {
-  return invoke('find_duplicates');
+export interface DedupeScanFilter {
+  folderId?: number | null;
+  mediaFilter?: MediaTypeFilter;
+  searchQuery?: string;
+}
+
+export async function findDuplicates(
+  filter: DedupeScanFilter = {},
+): Promise<DuplicateScanResult> {
+  return invoke('find_duplicates', {
+    folderId: filter.folderId ?? null,
+    mediaFilter: filter.mediaFilter ?? 'all',
+    searchQuery: filter.searchQuery ?? '',
+  });
 }
 
 export async function findSimilarPhotos(
   maxDistance: number,
+  filter: DedupeScanFilter = {},
 ): Promise<DuplicateScanResult> {
-  return invoke('find_similar_photos', { maxDistance });
+  return invoke('find_similar_photos', {
+    maxDistance,
+    folderId: filter.folderId ?? null,
+    mediaFilter: filter.mediaFilter ?? 'all',
+    searchQuery: filter.searchQuery ?? '',
+  });
 }
 
 export async function cancelDedupe(): Promise<void> {
@@ -87,6 +134,23 @@ export async function cancelDedupe(): Promise<void> {
 
 export async function stageItemsTrash(itemIds: number[]): Promise<number> {
   return invoke('stage_items_trash', { itemIds });
+}
+
+export function isTranscodedImageExt(ext: string): boolean {
+  const lower = ext.toLowerCase();
+  return lower === 'heic' || lower === 'heif';
+}
+
+export async function getPreviewUrl(filePath: string, ext: string): Promise<string> {
+  if (!isTranscodedImageExt(ext)) {
+    return getMediaUrl(filePath);
+  }
+  const previewPath = await invoke<string>('get_media_preview', { filePath });
+  return convertFileSrc(previewPath);
+}
+
+export async function revealInExplorer(filePath: string): Promise<void> {
+  return invoke('reveal_in_explorer', { filePath });
 }
 
 const MAX_CONCURRENT_THUMBS = 4;

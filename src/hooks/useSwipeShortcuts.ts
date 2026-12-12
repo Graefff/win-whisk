@@ -7,6 +7,7 @@ interface UseSwipeShortcutsOptions {
   onUndo: () => void;
   onToggleInfo: () => void;
   onTogglePlayPause: () => void;
+  onToggleMute: () => void;
   onBack: () => void;
 }
 
@@ -17,6 +18,7 @@ export function useSwipeShortcuts({
   onUndo,
   onToggleInfo,
   onTogglePlayPause,
+  onToggleMute,
   onBack,
 }: UseSwipeShortcutsOptions) {
   useEffect(() => {
@@ -37,6 +39,9 @@ export function useSwipeShortcuts({
         onUndo();
       } else if (e.key.toLowerCase() === 'i') {
         onToggleInfo();
+      } else if (e.key.toLowerCase() === 'm' && isVideo) {
+        e.preventDefault();
+        onToggleMute();
       } else if (e.key === ' ' && isVideo) {
         e.preventDefault();
         onTogglePlayPause();
@@ -51,6 +56,7 @@ export function useSwipeShortcuts({
     onSwipeLeft,
     onSwipeRight,
     onToggleInfo,
+    onToggleMute,
     onTogglePlayPause,
     onUndo,
   ]);

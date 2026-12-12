@@ -10,9 +10,10 @@
 - [x] In-app auto-updater (`tauri-plugin-updater` + `tauri-plugin-process`)
 - [x] Linear CI/CD & security pipeline with commit-driven SemVer releases
 - [x] Holistic security hardening (`path_guard.rs`, typed `AppError`, atomic cross-drive moves)
+- [x] Configurable queue organization (group by month/year/folder/type, sort order & random shuffle)
+- [x] HEIC/HEIF preview & thumbnail transcoding via Windows Imaging Component (WIC)
 
 ## Backlog
-- [ ] HEIC/HEIF preview transcoding via Windows Imaging Component (WIC) for systems without HEIF Image Extensions
-- [ ] Optional per-folder / random shuffle cleaning mode
 - [ ] Virtualized grid (`@tanstack/react-virtual`) in `ReviewQueue` for 1,000+ staged items
+- [ ] Improve deduplication comparison UI when a group has 3+ similar duplicates (multi-item side-by-side / gallery picker)
 - [ ] Create Docker image to run as a rootless container

@@ -1,10 +1,28 @@
 export type MediaStatus = 'unreviewed' | 'kept' | 'staged_trash' | 'trashed';
 export type MediaType = 'image' | 'video';
 
+export type QueueGroupBy = 'month' | 'week' | 'day' | 'year' | 'folder' | 'type';
+export type QueueSortBy = 'newest' | 'oldest' | 'largest' | 'smallest' | 'random';
+export type MediaTypeFilter = 'all' | 'image' | 'video';
+
 export type QueueMode =
   | { kind: 'month'; monthKey: string; label: string }
+  | { kind: 'week'; weekKey: string; label: string }
+  | { kind: 'day'; dayKey: string; label: string }
+  | { kind: 'year'; yearKey: string; label: string }
   | { kind: 'folder'; folderId: number; label: string }
+  | { kind: 'type'; ext: string; label: string }
+  | { kind: 'all'; label: string }
   | { kind: 'largest'; label: string };
+
+export interface QueueBucket {
+  key: string;
+  label: string;
+  totalItems: number;
+  reviewedItems: number;
+  stagedTrashItems: number;
+  totalBytes: number;
+}
 
 export interface FolderSummary {
   id: number;
