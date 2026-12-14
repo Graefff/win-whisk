@@ -22,11 +22,13 @@ interface BucketGridProps {
   bucketSortBy: QueueSortBy;
   mediaFilter: MediaTypeFilter;
   movingMonth: string | null;
+  movingFinished: boolean;
   moveProgress: MoveProgress | null;
   onGroupByChange: (groupBy: QueueGroupBy) => void;
   onBucketSortByChange: (sortBy: QueueSortBy) => void;
   onMediaFilterChange: (mediaFilter: MediaTypeFilter) => void;
   onMoveMonth: (monthKey: string, label: string) => void;
+  onMoveFinished: (keys: string[]) => void;
   onStartQueue: (mode: QueueMode, sortOverride?: QueueSortBy) => void;
 }
 
@@ -37,13 +39,18 @@ export function BucketGrid({
   bucketSortBy,
   mediaFilter,
   movingMonth,
+  movingFinished,
   moveProgress,
   onGroupByChange,
   onBucketSortByChange,
   onMediaFilterChange,
   onMoveMonth,
+  onMoveFinished,
   onStartQueue,
 }: BucketGridProps) {
+  const finishedKeys = buckets
+    .filter((b) => b.totalItems > 0 && b.reviewedItems >= b.totalItems)
+    .map((b) => b.key);
   return (
     <section className="lg:col-span-2">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -133,6 +140,21 @@ export function BucketGrid({
             <Shuffle className="h-3.5 w-3.5 text-indigo-400" />
             Clean All
           </button>
+
+          {finishedKeys.length > 0 && (
+            <button
+              type="button"
+              disabled={movingFinished || movingMonth !== null}
+              onClick={() => onMoveFinished(finishedKeys)}
+              title="Move all kept/active media from all 100% reviewed queues into a folder"
+              className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
+            >
+              <FolderInput className="h-3.5 w-3.5" />
+              {movingFinished && moveProgress?.monthKey === '__finished__'
+                ? `Moving (${moveProgress.current}/${moveProgress.total})...`
+                : `Move Finished (${finishedKeys.length})`}
+            </button>
+          )}
         </div>
       </div>
 

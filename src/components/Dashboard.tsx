@@ -1,4 +1,4 @@
-import { Copy, FolderPlus, HardDrive, Trash2 } from 'lucide-react';
+import { Copy, FolderPlus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { AppUpdater } from '../hooks/useAppUpdater';
 import { formatBytes } from '../lib/api';
@@ -31,6 +31,7 @@ interface DashboardProps {
   scanning: boolean;
   scanProgress: ScanProgress | null;
   movingMonth: string | null;
+  movingFinished: boolean;
   moveProgress: MoveProgress | null;
   updater: AppUpdater;
   onGroupByChange: (groupBy: QueueGroupBy) => void;
@@ -40,6 +41,7 @@ interface DashboardProps {
   onRescanFolder: (path: string) => void;
   onRemoveFolder: (id: number) => void;
   onMoveMonth: (monthKey: string, label: string) => void;
+  onMoveFinished: (keys: string[]) => void;
   onStartQueue: (mode: QueueMode, sortOverride?: QueueSortBy) => void;
   onOpenDuplicates: () => void;
   onOpenReview: () => void;
@@ -57,6 +59,7 @@ export function Dashboard({
   scanning,
   scanProgress,
   movingMonth,
+  movingFinished,
   moveProgress,
   updater,
   onGroupByChange,
@@ -66,6 +69,7 @@ export function Dashboard({
   onRescanFolder,
   onRemoveFolder,
   onMoveMonth,
+  onMoveFinished,
   onStartQueue,
   onOpenDuplicates,
   onOpenReview,
@@ -88,18 +92,6 @@ export function Dashboard({
 
         <div className="flex items-center gap-3">
           <UpdateBanner updater={updater} />
-          <button
-            type="button"
-            onClick={() =>
-              onStartQueue({ kind: 'largest', label: 'Largest Files First' })
-            }
-            disabled={totalItems === 0}
-            className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-3.5 py-2 text-sm font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-40"
-          >
-            <HardDrive className="h-4 w-4 text-amber-400" />
-            Largest First
-          </button>
-
           <button
             type="button"
             onClick={onOpenDuplicates}
@@ -167,11 +159,13 @@ export function Dashboard({
               bucketSortBy={bucketSortBy}
               mediaFilter={mediaFilter}
               movingMonth={movingMonth}
+              movingFinished={movingFinished}
               moveProgress={moveProgress}
               onGroupByChange={onGroupByChange}
               onBucketSortByChange={onBucketSortByChange}
               onMediaFilterChange={onMediaFilterChange}
               onMoveMonth={onMoveMonth}
+              onMoveFinished={onMoveFinished}
               onStartQueue={onStartQueue}
             />
             <WatchedFoldersPanel

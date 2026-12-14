@@ -53,7 +53,7 @@ jobs:
 
       - name: Cache Gitleaks binary
         id: cache-gitleaks
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}\gitleaks
           key: ${{ runner.os }}-gitleaks-v1
@@ -87,7 +87,7 @@ jobs:
           components: clippy, rustfmt
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Configure sccache wrapper
         run: echo "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
@@ -99,7 +99,7 @@ jobs:
           cache-on-failure: true
 
       - name: Cache Tauri NSIS bundler tools
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/AppData/Local/tauri
           key: ${{ runner.os }}-tauri-nsis-${{ hashFiles('package-lock.json') }}
@@ -115,7 +115,7 @@ jobs:
           tool: cargo-audit
 
       - name: Cache cargo-audit advisory DB
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/advisory-db
           key: ${{ runner.os }}-cargo-advisory-db-${{ hashFiles('src-tauri/Cargo.lock') }}

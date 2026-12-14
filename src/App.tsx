@@ -14,6 +14,7 @@ import {
   getQueue,
   getQueueBuckets,
   getStagedTrash,
+  moveFinishedBucketsMedia,
   moveMonthMedia,
   pickFolder,
   removeFolder,
@@ -76,6 +77,7 @@ export function App() {
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [movingMonth, setMovingMonth] = useState<string | null>(null);
+  const [movingFinished, setMovingFinished] = useState(false);
   const [moveProgress, setMoveProgress] = useState<MoveProgress | null>(null);
   const [committing, setCommitting] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
@@ -222,6 +224,40 @@ export function App() {
     }
   };
 
+  const handleMoveFinished = async (keys: string[]) => {
+    if (keys.length === 0) return;
+    const targetDir = await pickFolder();
+    if (!targetDir) return;
+    setMovingFinished(true);
+    setMoveProgress(null);
+    const unlisten = await listen<MoveProgress>('move-progress', (event) => {
+      if (event.payload.monthKey === '__finished__') {
+        setMoveProgress(event.payload);
+      }
+    });
+    try {
+      const res = await moveFinishedBucketsMedia(groupBy, keys, targetDir);
+      await refreshData();
+      const extra = [
+        res.skippedPaths.length > 0
+          ? `${res.skippedPaths.length} skipped (already exists)`
+          : '',
+        res.failedPaths.length > 0 ? `${res.failedPaths.length} failed` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+      showBanner(
+        `Moved ${res.movedCount} items (${formatBytes(res.movedBytes)}) from ${keys.length} finished queues${extra ? ` · ${extra}` : ''}.`,
+      );
+    } catch (err) {
+      showBanner(`Batch move failed: ${formatApiError(err)}`);
+    } finally {
+      unlisten();
+      setMovingFinished(false);
+      setMoveProgress(null);
+    }
+  };
+
   const handleStartQueue = async (
     mode: QueueMode,
     sortOverride?: QueueSortBy,
@@ -360,6 +396,7 @@ export function App() {
           scanning={scanning}
           scanProgress={scanProgress}
           movingMonth={movingMonth}
+          movingFinished={movingFinished}
           moveProgress={moveProgress}
           updater={updater}
           onGroupByChange={(next) => {
@@ -390,6 +427,7 @@ export function App() {
           onRescanFolder={(p) => void handleRescanFolder(p)}
           onRemoveFolder={(id) => void handleRemoveFolder(id)}
           onMoveMonth={(k, l) => void handleMoveMonth(k, l)}
+          onMoveFinished={(keys) => void handleMoveFinished(keys)}
           onStartQueue={(m, sortOverride) => void handleStartQueue(m, sortOverride)}
           onOpenDuplicates={openDuplicates}
           onOpenReview={openReview}

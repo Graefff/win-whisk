@@ -100,6 +100,14 @@ export async function moveMonthMedia(
   return invoke('move_month_media', { monthKey, targetDir });
 }
 
+export async function moveFinishedBucketsMedia(
+  groupBy: QueueGroupBy,
+  keys: string[],
+  targetDir: string,
+): Promise<MoveResult> {
+  return invoke('move_finished_buckets_media', { groupBy, keys, targetDir });
+}
+
 export interface DedupeScanFilter {
   folderId?: number | null;
   mediaFilter?: MediaTypeFilter;

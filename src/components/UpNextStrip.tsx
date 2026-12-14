@@ -1,6 +1,12 @@
 import { Film, ImageOff } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { formatBytes, getThumbnailUrl } from '../lib/api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  acquireVideoPreviewSlot,
+  formatBytes,
+  getMediaUrl,
+  getThumbnailUrl,
+  releaseVideoPreviewSlot,
+} from '../lib/api';
 import type { MediaItem } from '../types/media';
 
 interface UpNextStripProps {
@@ -18,25 +24,58 @@ function UpNextThumb({
   onSelect: () => void;
 }) {
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const [videoReady, setVideoReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  const videoSlotHeldRef = useRef(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const releaseVideoSlotIfHeld = useCallback(() => {
+    if (videoSlotHeldRef.current) {
+      videoSlotHeldRef.current = false;
+      releaseVideoPreviewSlot();
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
-    if (item.mediaType !== 'image') return;
-    getThumbnailUrl(item.path)
-      .then((url) => {
-        if (active) {
-          setFailed(false);
-          setThumbUrl(url);
+    if (item.mediaType === 'image') {
+      getThumbnailUrl(item.path)
+        .then((url) => {
+          if (active) {
+            setFailed(false);
+            setThumbUrl(url);
+          }
+        })
+        .catch(() => {
+          if (active) setFailed(true);
+        });
+    } else {
+      acquireVideoPreviewSlot().then(() => {
+        if (!active) {
+          releaseVideoPreviewSlot();
+          return;
         }
-      })
-      .catch(() => {
-        if (active) setFailed(true);
+        videoSlotHeldRef.current = true;
+        setVideoReady(true);
       });
+    }
     return () => {
       active = false;
+      releaseVideoSlotIfHeld();
     };
-  }, [item.mediaType, item.path]);
+  }, [item.mediaType, item.path, releaseVideoSlotIfHeld]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    return () => {
+      if (el) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+      }
+      releaseVideoSlotIfHeld();
+    };
+  }, [releaseVideoSlotIfHeld]);
 
   return (
     <button
@@ -45,14 +84,35 @@ function UpNextThumb({
       title={`Bring to front: ${item.fileName} (${formatBytes(item.sizeBytes)})`}
       className="group relative aspect-square w-full shrink-0 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900 transition hover:border-indigo-400 hover:ring-1 hover:ring-indigo-400/50"
     >
-      {item.mediaType === 'video' ? (
-        <div className="flex h-full w-full items-center justify-center bg-zinc-950 text-zinc-400">
-          <Film className="h-5 w-5" />
-        </div>
-      ) : failed ? (
+      {failed ? (
         <div className="flex h-full w-full items-center justify-center bg-zinc-950 text-zinc-500">
           <ImageOff className="h-4 w-4" />
         </div>
+      ) : item.mediaType === 'video' ? (
+        !videoReady ? (
+          <div className="flex h-full w-full items-center justify-center bg-zinc-950 text-zinc-400">
+            <Film className="h-5 w-5" />
+          </div>
+        ) : (
+          <>
+            <video
+              ref={videoRef}
+              src={`${getMediaUrl(item.path)}#t=0.5`}
+              preload="metadata"
+              muted
+              playsInline
+              onLoadedData={releaseVideoSlotIfHeld}
+              onError={() => {
+                releaseVideoSlotIfHeld();
+                setFailed(true);
+              }}
+              className="h-full w-full object-cover"
+            />
+            <span className="pointer-events-none absolute right-1 bottom-1 rounded bg-black/75 p-0.5 text-zinc-200">
+              <Film className="h-3 w-3" />
+            </span>
+          </>
+        )
       ) : !thumbUrl ? (
         <div className="h-full w-full animate-pulse bg-zinc-950" />
       ) : (

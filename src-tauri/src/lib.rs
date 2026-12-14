@@ -155,6 +155,30 @@ async fn move_month_media(
 }
 
 #[tauri::command]
+async fn move_finished_buckets_media(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    group_by: String,
+    keys: Vec<String>,
+    target_dir: String,
+) -> AppResult<MoveResult> {
+    let conn_arc = Arc::clone(&state.conn);
+    tauri::async_runtime::spawn_blocking(move || {
+        move_ops::move_buckets_media_with_progress(
+            &conn_arc,
+            &group_by,
+            &keys,
+            &target_dir,
+            |progress| {
+                let _ = app.emit("move-progress", progress);
+            },
+        )
+    })
+    .await
+    .map_err(|_| AppError::OperationFailed("Background batch move task failed".into()))?
+}
+
+#[tauri::command]
 async fn find_duplicates(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -322,6 +346,7 @@ pub fn run() {
             set_item_status,
             commit_staged_trash,
             move_month_media,
+            move_finished_buckets_media,
             find_duplicates,
             find_similar_photos,
             cancel_dedupe,

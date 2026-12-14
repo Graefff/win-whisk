@@ -1,6 +1,7 @@
 use crate::error::{AppError, AppResult};
 use crate::path_guard::{path_is_within_folder, validate_user_directory};
-use rusqlite::{params, Connection};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{params, params_from_iter, Connection};
 use serde::Serialize;
 use std::fs::{self, FileTimes};
 use std::path::Path;
@@ -85,37 +86,16 @@ fn move_preserving_metadata(src: &Path, dst: &Path) -> Result<(), String> {
     })
 }
 
-/// Moves all active (`unreviewed` and `kept`) media items for `month_key` into `target_dir`,
-/// keeping filenames and file metadata intact, without holding the SQLite mutex during I/O.
-pub fn move_month_media_with_progress<F>(
+fn execute_move_items<F>(
     conn_arc: &Arc<Mutex<Connection>>,
-    month_key: &str,
-    target_dir: &str,
+    items: Vec<(i64, String, String, i64)>,
+    progress_key: &str,
+    target_root: &Path,
     on_progress: F,
 ) -> AppResult<MoveResult>
 where
     F: Fn(MoveProgress),
 {
-    if month_key.trim().is_empty() {
-        return Err(AppError::InvalidInput("Month key cannot be empty".into()));
-    }
-    let target_root = validate_user_directory(target_dir)?;
-
-    let items: Vec<(i64, String, String, i64)> = {
-        let conn = conn_arc
-            .lock()
-            .map_err(|_| AppError::OperationFailed("Database lock unavailable".into()))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, path, file_name, size_bytes
-             FROM media_items
-             WHERE month_key = ?1 AND status IN ('unreviewed', 'kept')",
-        )?;
-        let rows = stmt.query_map(params![month_key], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-
     if items.is_empty() {
         return Ok(MoveResult {
             moved_count: 0,
@@ -133,7 +113,7 @@ where
 
     for (idx, (id, src_str, file_name, size_bytes)) in items.into_iter().enumerate() {
         on_progress(MoveProgress {
-            month_key: month_key.to_string(),
+            month_key: progress_key.to_string(),
             current: idx + 1,
             total,
             file_name: file_name.clone(),
@@ -175,7 +155,7 @@ where
 
         let watched_folder_id = watched_folders
             .into_iter()
-            .find(|(_, fpath)| path_is_within_folder(&target_root, Path::new(fpath)))
+            .find(|(_, fpath)| path_is_within_folder(target_root, Path::new(fpath)))
             .map(|(fid, _)| fid);
 
         let tx = conn.transaction()?;
@@ -200,6 +180,98 @@ where
         skipped_paths,
         failed_paths,
     })
+}
+
+/// Moves all active (`unreviewed` and `kept`) media items for `month_key` into `target_dir`,
+/// keeping filenames and file metadata intact, without holding the SQLite mutex during I/O.
+pub fn move_month_media_with_progress<F>(
+    conn_arc: &Arc<Mutex<Connection>>,
+    month_key: &str,
+    target_dir: &str,
+    on_progress: F,
+) -> AppResult<MoveResult>
+where
+    F: Fn(MoveProgress),
+{
+    if month_key.trim().is_empty() {
+        return Err(AppError::InvalidInput("Month key cannot be empty".into()));
+    }
+    let target_root = validate_user_directory(target_dir)?;
+
+    let items: Vec<(i64, String, String, i64)> = {
+        let conn = conn_arc
+            .lock()
+            .map_err(|_| AppError::OperationFailed("Database lock unavailable".into()))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, path, file_name, size_bytes
+             FROM media_items
+             WHERE month_key = ?1 AND status IN ('unreviewed', 'kept')",
+        )?;
+        let rows = stmt.query_map(params![month_key], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    execute_move_items(conn_arc, items, month_key, &target_root, on_progress)
+}
+
+/// Moves all active (`unreviewed` and `kept`) media items across multiple finished bucket `keys`
+/// into `target_dir`.
+pub fn move_buckets_media_with_progress<F>(
+    conn_arc: &Arc<Mutex<Connection>>,
+    group_by: &str,
+    keys: &[String],
+    target_dir: &str,
+    on_progress: F,
+) -> AppResult<MoveResult>
+where
+    F: Fn(MoveProgress),
+{
+    if keys.is_empty() {
+        return Ok(MoveResult {
+            moved_count: 0,
+            moved_bytes: 0,
+            skipped_paths: Vec::new(),
+            failed_paths: Vec::new(),
+        });
+    }
+    let target_root = validate_user_directory(target_dir)?;
+
+    let key_expr = match group_by {
+        "month" => "month_key",
+        "week" => "STRFTIME('%Y-W%W', captured_at, 'unixepoch', 'localtime')",
+        "day" => "DATE(captured_at, 'unixepoch', 'localtime')",
+        "year" => "SUBSTR(month_key, 1, 4)",
+        "folder" => "CAST(folder_id AS TEXT)",
+        "type" => "LOWER(ext)",
+        _ => {
+            return Err(AppError::InvalidInput(format!(
+                "Unsupported group_by mode: {group_by}"
+            )))
+        }
+    };
+
+    let placeholders = vec!["?"; keys.len()].join(", ");
+    let bind_vals: Vec<SqlValue> = keys.iter().cloned().map(SqlValue::Text).collect();
+    let sql = format!(
+        "SELECT id, path, file_name, size_bytes
+         FROM media_items
+         WHERE {key_expr} IN ({placeholders}) AND status IN ('unreviewed', 'kept')"
+    );
+
+    let items: Vec<(i64, String, String, i64)> = {
+        let conn = conn_arc
+            .lock()
+            .map_err(|_| AppError::OperationFailed("Database lock unavailable".into()))?;
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(bind_vals), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    execute_move_items(conn_arc, items, "__finished__", &target_root, on_progress)
 }
 
 #[cfg(test)]
