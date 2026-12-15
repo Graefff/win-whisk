@@ -15,7 +15,6 @@ import {
   getQueueBuckets,
   getStagedTrash,
   moveFinishedBucketsMedia,
-  moveMonthMedia,
   pickFolder,
   removeFolder,
   scanFolder,
@@ -202,7 +201,7 @@ export function App() {
       }
     });
     try {
-      const res = await moveMonthMedia(monthKey, targetDir);
+      const res = await moveFinishedBucketsMedia(groupBy, [monthKey], targetDir);
       await refreshData();
       const extra = [
         res.skippedPaths.length > 0
@@ -231,7 +230,10 @@ export function App() {
     setMovingFinished(true);
     setMoveProgress(null);
     const unlisten = await listen<MoveProgress>('move-progress', (event) => {
-      if (event.payload.monthKey === '__finished__') {
+      if (
+        event.payload.monthKey === '__finished__' ||
+        (keys.length === 1 && event.payload.monthKey === keys[0])
+      ) {
         setMoveProgress(event.payload);
       }
     });

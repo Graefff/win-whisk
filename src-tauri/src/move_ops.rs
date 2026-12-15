@@ -271,7 +271,12 @@ where
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
 
-    execute_move_items(conn_arc, items, "__finished__", &target_root, on_progress)
+    let progress_key = if keys.len() == 1 {
+        keys[0].as_str()
+    } else {
+        "__finished__"
+    };
+    execute_move_items(conn_arc, items, progress_key, &target_root, on_progress)
 }
 
 #[cfg(test)]

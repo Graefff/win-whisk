@@ -51,9 +51,15 @@ export function BucketGrid({
   const finishedKeys = buckets
     .filter((b) => b.totalItems > 0 && b.reviewedItems >= b.totalItems)
     .map((b) => b.key);
+  const isTimeGrouping =
+    groupBy === 'month' ||
+    groupBy === 'week' ||
+    groupBy === 'day' ||
+    groupBy === 'year';
+
   return (
     <section className="lg:col-span-2">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="mb-4 space-y-2.5">
         <div className="flex items-center gap-2">
           {groupBy === 'month' ? (
             <Calendar className="h-4 w-4 text-indigo-400" />
@@ -76,8 +82,8 @@ export function BucketGrid({
           </h2>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5">
+        <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 text-xs">
+          <div className="flex shrink-0 items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5">
             {(
               [
                 ['month', 'Month'],
@@ -92,7 +98,7 @@ export function BucketGrid({
                 key={value}
                 type="button"
                 onClick={() => onGroupByChange(value)}
-                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                className={`whitespace-nowrap rounded-md px-2 py-1 font-medium transition ${
                   groupBy === value
                     ? 'bg-indigo-600 text-white'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -107,7 +113,7 @@ export function BucketGrid({
             aria-label="Bucket grid sort order"
             value={bucketSortBy}
             onChange={(e) => onBucketSortByChange(e.target.value as QueueSortBy)}
-            className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
+            className="shrink-0 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
           >
             <option value="newest">Sort: Newest</option>
             <option value="oldest">Sort: Oldest</option>
@@ -122,7 +128,7 @@ export function BucketGrid({
             onChange={(e) =>
               onMediaFilterChange(e.target.value as MediaTypeFilter)
             }
-            className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
+            className="shrink-0 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
           >
             <option value="all">All Media</option>
             <option value="image">Images Only</option>
@@ -135,7 +141,7 @@ export function BucketGrid({
             onClick={() =>
               onStartQueue({ kind: 'all', label: 'Shuffled Queue' }, 'random')
             }
-            className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-indigo-500/50 hover:bg-zinc-800 disabled:opacity-40"
+            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-indigo-500/50 hover:bg-zinc-800 disabled:opacity-40"
           >
             <Shuffle className="h-3.5 w-3.5 text-indigo-400" />
             Clean All
@@ -147,11 +153,13 @@ export function BucketGrid({
               disabled={movingFinished || movingMonth !== null}
               onClick={() => onMoveFinished(finishedKeys)}
               title="Move all kept/active media from all 100% reviewed queues into a folder"
-              className="flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
+              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
             >
               <FolderInput className="h-3.5 w-3.5" />
-              {movingFinished && moveProgress?.monthKey === '__finished__'
-                ? `Moving (${moveProgress.current}/${moveProgress.total})...`
+              {movingFinished
+                ? moveProgress
+                  ? `Moving (${moveProgress.current}/${moveProgress.total})...`
+                  : 'Moving...'
                 : `Move Finished (${finishedKeys.length})`}
             </button>
           )}
@@ -165,7 +173,7 @@ export function BucketGrid({
               ? Math.round((b.reviewedItems / b.totalItems) * 100)
               : 0;
           const done = b.totalItems > 0 && b.reviewedItems >= b.totalItems;
-          const isMoving = groupBy === 'month' && movingMonth === b.key;
+          const isMoving = isTimeGrouping && movingMonth === b.key;
 
           const queueMode: QueueMode =
             groupBy === 'month'
@@ -195,7 +203,7 @@ export function BucketGrid({
                 </button>
 
                 <div className="flex items-center gap-2">
-                  {groupBy === 'month' && (
+                  {isTimeGrouping && (
                     <button
                       type="button"
                       disabled={isMoving}
