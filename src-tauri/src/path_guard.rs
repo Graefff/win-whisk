@@ -101,7 +101,7 @@ mod tests {
         )));
         assert!(is_protected_windows_path(Path::new(r"D:\$Recycle.Bin")));
         assert!(!is_protected_windows_path(Path::new(
-            r"C:\Users\Gustavo\Pictures"
+            r"C:\Users\Example\Pictures"
         )));
     }
 
