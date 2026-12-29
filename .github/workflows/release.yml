@@ -1,41 +1,37 @@
-name: CI/CD & Security
+name: Release (Windows x64)
 
 on:
   push:
-    branches: ["main"]
-  pull_request:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       bump:
-        description: "Version bump override (auto-detects from commit if 'auto')"
+        description: "SemVer bump to apply before releasing"
         required: true
-        default: "auto"
+        default: "patch"
         type: choice
         options:
-          - auto
           - patch
           - minor
           - major
-          - none
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
-  security-build-release:
-    name: Security, Test, Build & Release (Windows x64)
+  release:
+    name: Build & Publish Release (Windows x64)
     runs-on: windows-latest
-    if: "!contains(github.event.head_commit.message, '[skip ci]')"
     defaults:
       run:
         shell: pwsh
     env:
       CARGO_INCREMENTAL: "0"
-      SCCACHE_GHA_ENABLED: "true"
 
     steps:
       - name: Checkout repository
@@ -43,34 +39,13 @@ jobs:
         with:
           fetch-depth: 2
 
-      - name: Exclude workspace & Cargo from Windows Defender
+      - name: Exclude workspace, Cargo & Tauri from Windows Defender
         run: |
           try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\Mozilla\sccache", "$env:LOCALAPPDATA\tauri" -ErrorAction SilentlyContinue
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\tauri" -ErrorAction SilentlyContinue
           } catch {
             Write-Host "Defender exclusion skipped"
           }
-
-      - name: Cache Gitleaks binary
-        id: cache-gitleaks
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}\gitleaks
-          key: ${{ runner.os }}-gitleaks-v1
-
-      - name: Secret scan (Gitleaks)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $glDir = "$env:RUNNER_TEMP\gitleaks"
-          if (-not (Test-Path "$glDir\gitleaks.exe")) {
-            New-Item -ItemType Directory -Path $glDir -Force | Out-Null
-            gh release download --repo gitleaks/gitleaks --pattern "*windows_x64.zip" --dir $glDir
-            $zip = Get-ChildItem "$glDir\*windows_x64.zip" | Select-Object -First 1
-            Expand-Archive $zip.FullName -DestinationPath $glDir -Force
-            Remove-Item $zip.FullName -Force
-          }
-          & "$glDir\gitleaks.exe" detect --source . --no-banner --redact --log-opts="-n 5"
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -82,15 +57,7 @@ jobs:
         run: npm ci
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-
-      - name: Configure sccache wrapper
-        run: echo "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+        uses: dtolnay/rust-toolchain@master
 
       - name: Cache Rust dependencies
         uses: swatinem/rust-cache@v2
@@ -106,68 +73,54 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-tauri-nsis-
 
-      - name: Security audit (npm)
-        run: npm audit --audit-level=high
-
-      - name: Install cargo-audit
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-audit
-
-      - name: Cache cargo-audit advisory DB
-        uses: actions/cache@v6
-        with:
-          path: ~/.cargo/advisory-db
-          key: ${{ runner.os }}-cargo-advisory-db-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-advisory-db-
-
-      - name: Security audit (Cargo)
-        working-directory: src-tauri
-        run: cargo audit --ignore RUSTSEC-2024-0370 --ignore RUSTSEC-2024-0429 --ignore RUSTSEC-2026-0543
-
-      - name: Frontend lint & typecheck
-        run: |
-          npm run lint
-          npx tsc --noEmit
-
-      - name: Rust clippy & tests
-        run: |
-          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path src-tauri/Cargo.toml
-
-      - name: Auto-bump version & tag from commit
+      - name: Bump version & tag (manual dispatch)
         id: bump
-        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.bump != 'none')
+        if: github.event_name == 'workflow_dispatch'
         run: |
-          $arg = if ("${{ inputs.bump }}" -and "${{ inputs.bump }}" -ne "auto") { "${{ inputs.bump }}" } else { "--from-commit" }
-          $next = (node scripts/bump-version.mjs $arg).Trim()
+          $next = (node scripts/bump-version.mjs "${{ inputs.bump }}").Trim()
           echo "tag=v$next" >> $env:GITHUB_OUTPUT
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add package.json src-tauri/Cargo.toml src-tauri/tauri.conf.json
           git commit -m "chore(release): v$next [skip ci]"
           git tag "v$next"
-          git push origin HEAD:main "v$next"
+          git push origin "HEAD:${{ github.ref_name }}" "v$next"
+
+      - name: Resolve & verify tag (tag push)
+        id: tag_push
+        if: github.event_name == 'push'
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $tagVer = $tag -replace '^v', ''
+          $confVer = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($confVer -ne $tagVer) {
+            Write-Error "Tag version ($tagVer) does not match src-tauri/tauri.conf.json version ($confVer). Run 'npm run release' or bump versions before tagging."
+            exit 1
+          }
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Set release tag
+        id: release_meta
+        run: |
+          $tag = if ("${{ steps.bump.outputs.tag }}") { "${{ steps.bump.outputs.tag }}" } else { "${{ steps.tag_push.outputs.tag }}" }
+          if (-not $tag) {
+            Write-Error "Unable to determine release tag."
+            exit 1
+          }
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
 
       - name: Build Windows executables (EXE & NSIS)
-        if: steps.bump.outputs.tag != ''
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx tauri build --bundles nsis
 
-      - name: Show sccache stats
-        if: always()
-        run: sccache --show-stats
-
       - name: Package portable version & SHA-256 checksums
-        if: steps.bump.outputs.tag != ''
         run: |
           $releaseDir = "src-tauri/target/release"
           $outDir = "release-artifacts"
           $portableDir = "$outDir/win-whisk-portable-x64"
-          $tag = "${{ steps.bump.outputs.tag }}"
+          $tag = "${{ steps.release_meta.outputs.tag }}"
 
           New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
 
@@ -207,7 +160,6 @@ jobs:
           Get-ChildItem $outDir
 
       - name: Upload workflow artifacts
-        if: steps.bump.outputs.tag != ''
         uses: actions/upload-artifact@v7
         with:
           name: win-whisk-windows-x64
@@ -216,9 +168,8 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release
-        if: steps.bump.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ steps.bump.outputs.tag }}"
+          $tag = "${{ steps.release_meta.outputs.tag }}"
           gh release create "$tag" release-artifacts/* --title "$tag" --generate-notes

@@ -1,0 +1,124 @@
+name: CI & Security
+
+on:
+  push:
+    branches: ["main"]
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - ".gitignore"
+      - "docs/**"
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - ".gitignore"
+      - "docs/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-and-security:
+    name: Frontend, Lint & Security (Ubuntu)
+    runs-on: ubuntu-latest
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 5
+
+      - name: Cache Gitleaks binary
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/gitleaks
+          key: ${{ runner.os }}-gitleaks-v1
+
+      - name: Secret scan (Gitleaks)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gl_dir="${RUNNER_TEMP}/gitleaks"
+          if [ ! -x "${gl_dir}/gitleaks" ]; then
+            mkdir -p "${gl_dir}"
+            gh release download --repo gitleaks/gitleaks --pattern "*linux_x64.tar.gz" --dir "${gl_dir}"
+            tar -xzf "${gl_dir}"/*linux_x64.tar.gz -C "${gl_dir}" gitleaks
+            rm -f "${gl_dir}"/*linux_x64.tar.gz
+          fi
+          "${gl_dir}/gitleaks" detect --source . --no-banner --redact --log-opts="-n 5"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Security audit (npm)
+        run: npm audit --audit-level=high
+
+      - name: Frontend lint & typecheck
+        run: |
+          npm run lint
+          npx tsc --noEmit
+
+  rust-checks:
+    name: Rust Audit, Clippy & Tests (Windows x64)
+    runs-on: windows-latest
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_INCREMENTAL: "0"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Exclude workspace & Cargo from Windows Defender
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
+          } catch {
+            Write-Host "Defender exclusion skipped"
+          }
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          cache-on-failure: true
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Cache cargo-audit advisory DB
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/advisory-db
+          key: ${{ runner.os }}-cargo-advisory-db-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-advisory-db-
+
+      - name: Security audit (Cargo)
+        working-directory: src-tauri
+        run: cargo audit --ignore RUSTSEC-2024-0370 --ignore RUSTSEC-2024-0429 --ignore RUSTSEC-2026-0543
+
+      - name: Rust clippy & tests
+        run: |
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml

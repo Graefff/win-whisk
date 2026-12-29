@@ -37,7 +37,8 @@ npx tsc --noEmit
 npm run tauri dev
 ```
 - **Build Release (`win-whisk.exe` + NSIS installer):** `npm run tauri build`
-- **Automated SemVer Releases:** Commits pushed to `main` using Conventional Commits (`feat!:`, `feat:`, `fix:`) are automatically audited, tested, version-bumped, tagged, built, and published via `.github/workflows/ci-cd.yml`.
+- **CI & Security (`.github/workflows/ci.yml`):** Runs secret scanning (Gitleaks), npm/Cargo audits, lint, typecheck, `clippy`, and Rust tests on pushes to `main` and pull requests (docs-only changes are skipped).
+- **Publishing a Release (`.github/workflows/release.yml`):** Trigger the **Release (Windows x64)** workflow manually from GitHub Actions (`patch` / `minor` / `major`), or run `npm run release` locally to bump, tag (`v*`), and push—CI builds, signs, packages the installer + portable zip + `latest.json`, and publishes the GitHub Release.
 
 ## License
 
