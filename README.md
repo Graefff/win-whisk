@@ -13,8 +13,13 @@ A fast, 100% local **Sponge-style** media gallery cleaner for Windows, built wit
 
 ## Screenshots
 
-<!-- Add a screenshot or demo GIF here, e.g.: -->
-<!-- ![win-whisk demo](docs/demo.gif) -->
+| Welcome | Dashboard & Watched Folders |
+| --- | --- |
+| ![Welcome screen](docs/screenshots/welcome.png) | ![Dashboard and watched folders](docs/screenshots/dashboard.png) |
+
+| Swipe Triage Deck | File Details & Explorer Reveal |
+| --- | --- |
+| ![Swipe triage deck](docs/screenshots/swipe-deck.png) | ![Swipe deck with file details pane](docs/screenshots/file-details.png) |
 
 ## Installation
 

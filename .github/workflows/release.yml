@@ -56,8 +56,16 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Read Rust toolchain version
+        id: rust-toolchain
+        run: |
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern 'channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          echo "channel=$channel" >> $env:GITHUB_OUTPUT
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
 
       - name: Cache Rust dependencies
         uses: swatinem/rust-cache@v2
